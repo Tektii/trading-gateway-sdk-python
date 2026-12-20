@@ -53,7 +53,9 @@ Run `openspec init --tools claude` once to generate the local `/opsx:*` commands
 4. **Quality gates** — what CI runs: `uv run ruff check src/ tests/`, `uv run ruff format --check src/ tests/`, `uv run mypy src/`, `uv run pytest --cov --cov-fail-under=85`; plus `./scripts/generate.sh --check` when models are involved.
 5. **Ship** — push the branch, `gh pr create`, then work Copilot's review through the `pr-review` skill (`.claude/skills/pr-review/`) and stop. The change's OpenSpec artifacts ship in the same pull request as its code. The PR title must be a lowercase [Conventional Commit](https://www.conventionalcommits.org/) — pull requests are squash-merged and release-please derives the version bump and `CHANGELOG.md` from it, so never hand-edit `CHANGELOG.md` or `src/tektii/_version.py`. Never merge a pull request and never enable auto-merge; the maintainer merges.
 6. **Verify** — `/opsx:verify` checks the merged code against the change's specs and tasks. Always run `/opsx:verify` before archiving; never fold it into apply.
-7. **Archive** — `/opsx:archive`, only after the pull request is merged, merges the delta specs into `openspec/specs/` and moves the change to `changes/archive/`.
+7. **Archive** — `/opsx:archive`, only after the pull request is merged, merges the delta specs into `openspec/specs/` and moves the change to `changes/archive/`. The archive is docs-only: commit it straight to `main` (below).
+
+**Docs-only changes go straight to `main`.** A change that touches only Markdown files and `openspec/` — an archive, a spec or proposal edit, a `README.md` or `CLAUDE.md` fix — is committed on `main` and pushed directly, with no branch or pull request. Use a `docs` or `chore` commit type so release-please cuts no release. Anything that touches code, tests, config, CI, dependencies or `.claude/` goes through a pull request as above.
 
 `.worktreeinclude` lists the git-ignored files (`.claude/settings.local.json`, the generated `/opsx:*` commands and skills) copied into a new `claude --worktree` checkout; add to it when a session needs another.
 

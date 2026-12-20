@@ -79,3 +79,4 @@ operations:
     guidance:
       - Always run `/opsx:verify` before archiving; never fold it into apply
       - Archive only after the pull request is merged
+      - The archive is docs-only — commit it on main and push it directly, with a `chore` commit type and files staged by name; no branch or pull request
