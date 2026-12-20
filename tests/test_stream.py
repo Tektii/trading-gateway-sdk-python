@@ -1520,6 +1520,66 @@ async def test_connection_completed_after_close_is_dropped() -> None:
     assert events == []
 
 
+async def test_reconnect_completed_after_close_is_dropped(monkeypatch) -> None:
+    """A connect made by the iterator that completes after ``close()`` must not
+    leave the iteration blocked on a live socket nobody will close.
+    """
+    client_closed = asyncio.Event()
+
+    async def handler(ws):
+        await ws.wait_closed()
+        client_closed.set()
+
+    original = AsyncEventStream._connect
+
+    async def connect_then_closed(self: AsyncEventStream) -> None:
+        await original(self)
+        # ``close()`` landed mid-connect: ``_ws`` was still None, so all it
+        # could do was set the close event.
+        self._closed.set()
+
+    monkeypatch.setattr(AsyncEventStream, "_connect", connect_then_closed)
+    server, url = await _run_ws_server(handler)
+    stream = AsyncEventStream(ws_url=url)
+
+    async def iterate() -> list:
+        # No ``async with``: the iterator makes the connection itself, as it
+        # does when reconnecting.
+        return [event async for event in stream]
+
+    try:
+        events = await asyncio.wait_for(iterate(), timeout=2.0)
+        await asyncio.wait_for(client_closed.wait(), timeout=2.0)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert events == []
+    assert stream._ws is None
+
+
+def test_sync_close_immediately_after_enter_is_prompt_and_quiet(monkeypatch, caplog) -> None:
+    """``close()`` before the background loop has started must still stop a
+    first connection that would otherwise retry for about a minute.
+    """
+    # Jitter pinned high: the first backoff wait (3s) outlasts close_timeout.
+    monkeypatch.setattr(random, "random", lambda: 1.0)
+    stream = SyncEventStream(
+        ws_url=f"ws://127.0.0.1:{_free_port()}",
+        max_reconnect_delay=30.0,
+        close_timeout=2.0,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="tektii.stream"):
+        t0 = time.perf_counter()
+        with stream:
+            pass
+        elapsed = time.perf_counter() - t0
+
+    assert elapsed < 1.0
+    assert not [r for r in caplog.records if "did not exit" in r.getMessage()]
+
+
 async def test_sync_first_connect_retried_until_gateway_listens(monkeypatch) -> None:
     # Jitter pinned and delay capped at 0.2s: the gateway starts after 0.3s.
     monkeypatch.setattr(random, "random", lambda: 0.0)
