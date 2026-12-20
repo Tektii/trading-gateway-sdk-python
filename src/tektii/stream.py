@@ -356,6 +356,11 @@ class AsyncEventStream:
             try:
                 if self._ws is None:
                     await self._connect()
+                    # As in ``__aenter__``: drop a socket whose connect
+                    # completed after ``close()``.
+                    if self._closed.is_set():
+                        await self.close()
+                        return
 
                 attempt = 0  # Reset on successful connection
                 assert self._ws is not None
@@ -507,6 +512,16 @@ class SyncEventStream:
         self._async_stream: AsyncEventStream | None = None
 
     def __enter__(self) -> SyncEventStream:
+        # Built here, not on the background loop, so ``close()`` always has a
+        # stream to stop, even before that loop has started.
+        self._async_stream = AsyncEventStream(
+            ws_url=self._ws_url,
+            api_key=self._api_key,
+            reconnect=self._reconnect,
+            max_reconnect_delay=self._max_reconnect_delay,
+            max_reconnect_attempts=self._max_reconnect_attempts,
+            _ack_on_yield=False,  # sync iter owns ACK timing
+        )
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
@@ -532,8 +547,16 @@ class SyncEventStream:
         # separately scheduled future before its done-callback resolves it,
         # surfacing as a spurious ``close_timeout`` wait and shutdown warning.
         # The thread join below is the real synchronisation point.
-        if loop is not None and loop.is_running() and self._async_stream is not None:
-            asyncio.run_coroutine_threadsafe(self._async_stream.close(), loop)
+        #
+        # When it has not started yet, queue a plain callback that marks the
+        # stream closed: it runs first once the loop starts, so the first
+        # connection is not retried. Unlike a coroutine, a callback that never
+        # runs (the loop already finished) is harmless.
+        if loop is not None and self._async_stream is not None:
+            if loop.is_running():
+                asyncio.run_coroutine_threadsafe(self._async_stream.close(), loop)
+            else:
+                loop.call_soon_threadsafe(self._async_stream._closed.set)
         if self._thread is not None:
             self._thread.join(timeout=self._close_timeout)
             if self._thread.is_alive():
@@ -584,14 +607,7 @@ class SyncEventStream:
         Returns the error that ended the stream, if any, for ``_run_loop``
         to hand to the iterator once the loop has stopped.
         """
-        self._async_stream = AsyncEventStream(
-            ws_url=self._ws_url,
-            api_key=self._api_key,
-            reconnect=self._reconnect,
-            max_reconnect_delay=self._max_reconnect_delay,
-            max_reconnect_attempts=self._max_reconnect_attempts,
-            _ack_on_yield=False,  # sync iter owns ACK timing
-        )
+        assert self._async_stream is not None
         try:
             async with self._async_stream:
                 async for event in self._async_stream:
