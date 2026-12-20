@@ -1308,10 +1308,12 @@ async def test_first_connect_exhaustion_logged_at_error(monkeypatch, caplog) -> 
         max_reconnect_attempts=1,
     )
 
-    with caplog.at_level(logging.WARNING, logger="tektii.stream"):
-        with pytest.raises(ConnectionRefusedError):
-            async with stream:
-                pass
+    with (
+        caplog.at_level(logging.WARNING, logger="tektii.stream"),
+        pytest.raises(ConnectionRefusedError),
+    ):
+        async with stream:
+            pass
 
     errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
     assert any("connect attempts exhausted" in m for m in errors)
@@ -1385,9 +1387,7 @@ async def test_first_connect_auth_rejection_not_retried(monkeypatch, status) -> 
     def reject(connection, request):
         return connection.respond(status, "rejected\n")
 
-    server = await websockets.asyncio.server.serve(
-        handler, "127.0.0.1", 0, process_request=reject
-    )
+    server = await websockets.asyncio.server.serve(handler, "127.0.0.1", 0, process_request=reject)
     port = list(server.sockets)[0].getsockname()[1]
     stream = AsyncEventStream(
         ws_url=f"ws://127.0.0.1:{port}", api_key="bad", max_reconnect_delay=0.01
@@ -1554,10 +1554,10 @@ def test_sync_first_connect_exhausted_raises_on_iteration(monkeypatch) -> None:
     attempts = _count_connects(monkeypatch)
     stream = SyncEventStream(ws_url=f"ws://127.0.0.1:{_free_port()}", max_reconnect_delay=0.01)
 
-    with stream:  # entering connects in the background; it does not raise
-        with pytest.raises(ConnectionRefusedError):
-            for _event in stream:
-                pass
+    # Entering connects in the background and does not raise; iterating does.
+    with stream, pytest.raises(ConnectionRefusedError):
+        for _event in stream:
+            pass
 
     assert attempts["n"] == 6
 
