@@ -129,8 +129,11 @@ def _is_retryable_handshake_error(err: BaseException) -> bool:
 
     Auth failures (401/403) during the WebSocket upgrade will never succeed
     on retry — short-circuiting prevents a CLI user with a bad key from
-    spinning forever in exponential-backoff land.
+    spinning forever in exponential-backoff land. Nor will a malformed
+    gateway URL.
     """
+    if isinstance(err, websockets.exceptions.InvalidURI):
+        return False
     status = getattr(err, "status_code", None)
     # websockets ≥14 raises InvalidStatus with a `.response` attribute.
     if status is None:

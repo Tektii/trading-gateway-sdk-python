@@ -11,7 +11,7 @@
 ## 3. Do not retry what cannot succeed
 
 - [x] 3.1 Add failing tests: (a) a malformed WebSocket URL raises `websockets.exceptions.InvalidURI` after one attempt; (b) a handshake rejected with 401 raises after one attempt on the first connection. Done when the tests run and (a) fails.
-- [ ] 3.2 Treat `InvalidURI` as non-retryable in `_is_retryable_handshake_error`. Done when the 3.1 tests pass.
+- [x] 3.2 Treat `InvalidURI` as non-retryable in `_is_retryable_handshake_error`. Done when the 3.1 tests pass.
 
 ## 4. Interrupt a pending retry on close
 
