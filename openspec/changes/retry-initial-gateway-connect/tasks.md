@@ -25,12 +25,12 @@
 ## 6. Docs
 
 - [x] 6.1 Update the reconnect paragraph in `README.md`: the first connection is retried with the same backoff, gives up after six attempts (about a minute) unless `max_reconnect_attempts` is set, raises at once on 401/403 or a malformed URL, and the sync stream raises on iteration. Done when the paragraph states all four.
-- [ ] 6.2 Update the `AsyncEventStream` and `SyncEventStream` docstrings and the module docstring in `src/tektii/stream.py` where they describe reconnection. Done when they describe the first-connect behaviour and its default bound.
+- [x] 6.2 Update the `AsyncEventStream` and `SyncEventStream` docstrings and the module docstring in `src/tektii/stream.py` where they describe reconnection. Done when they describe the first-connect behaviour and its default bound.
 
 ## 7. Gates
 
-- [ ] 7.1 `uv run ruff check src/ tests/` exits 0.
-- [ ] 7.2 `uv run ruff format --check src/ tests/` exits 0.
-- [ ] 7.3 `uv run mypy src/` exits 0.
+- [x] 7.1 `uv run ruff check src/ tests/` exits 0.
+- [x] 7.2 `uv run ruff format --check src/ tests/` exits 0.
+- [x] 7.3 `uv run mypy src/` exits 0.
 - [ ] 7.4 `uv run pytest --cov --cov-fail-under=85` exits 0.
 - [ ] 7.5 Open the pull request and work Copilot's review through the `pr-review` skill. Verify every thread is resolved and the pull request is ready to merge; do not merge.

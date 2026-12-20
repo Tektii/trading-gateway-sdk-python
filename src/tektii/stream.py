@@ -7,6 +7,12 @@ gateway's ACK contract is strict: an ``event_ack`` releases exactly the
 nothing. ``event_id`` is present only from the backtest engine; live and
 mock backends omit it and ignore the ACK frame entirely. Same strategy code
 runs unchanged against any backend.
+
+Reconnection covers the first connection too: a stream opened before its
+gateway is listening retries with the same backoff. The first connection
+gives up after ``max_reconnect_attempts`` retries, or six attempts in all
+when that is ``None``; reconnects after an established connection drops
+stay unbounded by default. Closing a stream ends any pending retry wait.
 """
 
 from __future__ import annotations
@@ -164,6 +170,14 @@ class AsyncEventStream:
     ack. ``event_id`` is present only from the backtest engine; live and
     mock backends omit it and ignore the frame. Same strategy code, any
     backend.
+
+    ``async with`` retries a failed first connection with the reconnect
+    backoff when ``reconnect`` is on, then raises the last error: after
+    ``max_reconnect_attempts`` retries, or six attempts in all when that is
+    ``None``. A 401/403 handshake rejection or a malformed URL raises at
+    once. After an established connection drops, iteration reconnects with
+    no limit unless ``max_reconnect_attempts`` is set. ``close()`` ends any
+    pending retry wait, and the stream then ends without raising.
     """
 
     def __init__(
@@ -462,6 +476,11 @@ class SyncEventStream:
                 match event:
                     case CandleEvent(bar=bar):
                         ...
+
+    Connects in the background with the same first-connect retry and
+    reconnect behaviour as :class:`AsyncEventStream`. Entering ``with``
+    never raises: a connection error, including a first connection that has
+    used up its attempts, is raised when the stream is iterated.
     """
 
     def __init__(
