@@ -1404,6 +1404,98 @@ async def test_first_connect_auth_rejection_not_retried(monkeypatch, status) -> 
     assert attempts["n"] == 1
 
 
+async def _wait_until_backing_off(attempts: dict[str, int], n: int) -> None:
+    """Wait for the ``n``th attempt, then let its refusal reach the backoff wait."""
+    async with asyncio.timeout(5.0):
+        while attempts["n"] < n:
+            await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+
+
+async def test_close_during_first_connect_retry_ends_stream_quietly(monkeypatch) -> None:
+    # Jitter pinned high: the first backoff wait is 3s.
+    monkeypatch.setattr(random, "random", lambda: 1.0)
+    attempts = _count_connects(monkeypatch)
+    stream = AsyncEventStream(ws_url=f"ws://127.0.0.1:{_free_port()}", max_reconnect_delay=30.0)
+    events: list = []
+
+    async def consume() -> None:
+        async with stream:
+            async for event in stream:
+                events.append(event)
+
+    task = asyncio.create_task(consume())
+    try:
+        await _wait_until_backing_off(attempts, 1)
+        await stream.close()
+        await asyncio.wait_for(task, timeout=1.0)  # raises if consume() raised
+    finally:
+        task.cancel()
+
+    assert events == []
+    assert attempts["n"] == 1
+
+
+def test_sync_close_during_first_connect_retry_is_prompt_and_quiet(monkeypatch, caplog) -> None:
+    # Jitter pinned high: the first backoff wait (3s) outlasts close_timeout.
+    monkeypatch.setattr(random, "random", lambda: 1.0)
+    attempts = _count_connects(monkeypatch)
+    stream = SyncEventStream(
+        ws_url=f"ws://127.0.0.1:{_free_port()}",
+        max_reconnect_delay=30.0,
+        close_timeout=2.0,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="tektii.stream"):
+        with stream:
+            deadline = time.monotonic() + 5.0
+            while attempts["n"] < 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            time.sleep(0.05)
+            t0 = time.perf_counter()
+        elapsed = time.perf_counter() - t0
+
+    assert attempts["n"] == 1
+    assert elapsed < 1.0
+    assert not [r for r in caplog.records if "did not exit" in r.getMessage()]
+
+
+async def test_close_while_waiting_to_reconnect_ends_iteration(monkeypatch) -> None:
+    # Jitter pinned high: the first backoff wait is 3s.
+    monkeypatch.setattr(random, "random", lambda: 1.0)
+    attempts = _count_connects(monkeypatch)
+    port = _free_port()
+
+    async def send_and_drop(ws):
+        await ws.send(json.dumps(_sample_candle("evt_before_drop")))
+        await ws.close()
+
+    server, url = await _run_ws_server(send_and_drop, port=port)
+    stream = AsyncEventStream(ws_url=url, max_reconnect_delay=30.0)
+    events: list = []
+
+    async def consume() -> None:
+        async with stream:
+            async for event in stream:
+                events.append(event)
+                # Stop listening, so the reconnect after the drop is refused.
+                server.close()
+                await server.wait_closed()
+
+    task = asyncio.create_task(consume())
+    try:
+        await _wait_until_backing_off(attempts, 2)
+        await stream.close()
+        await asyncio.wait_for(task, timeout=1.0)  # raises if consume() raised
+    finally:
+        task.cancel()
+        server.close()
+        await server.wait_closed()
+
+    assert len(events) == 1
+    assert attempts["n"] == 2
+
+
 async def test_multiple_events() -> None:
     """Stream should yield multiple events in order."""
 
