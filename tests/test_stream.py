@@ -1520,6 +1520,48 @@ async def test_connection_completed_after_close_is_dropped() -> None:
     assert events == []
 
 
+async def test_sync_first_connect_retried_until_gateway_listens(monkeypatch) -> None:
+    # Jitter pinned and delay capped at 0.2s: the gateway starts after 0.3s.
+    monkeypatch.setattr(random, "random", lambda: 0.0)
+    port = _free_port()
+
+    def run_sync_iter() -> list:
+        stream = SyncEventStream(ws_url=f"ws://127.0.0.1:{port}", max_reconnect_delay=0.2)
+        with stream:
+            for event in stream:
+                return [event]
+        return []
+
+    async def serve_later():
+        await asyncio.sleep(0.3)
+        server, _ = await _run_ws_server(_send_one_candle, port=port)
+        return server
+
+    server_task = asyncio.create_task(serve_later())
+    try:
+        events = await asyncio.wait_for(asyncio.to_thread(run_sync_iter), timeout=10.0)
+    finally:
+        server = await server_task
+        server.close()
+        await server.wait_closed()
+
+    assert len(events) == 1
+    assert isinstance(events[0], CandleEvent)
+
+
+def test_sync_first_connect_exhausted_raises_on_iteration(monkeypatch) -> None:
+    monkeypatch.setattr(random, "random", lambda: 0.0)
+    attempts = _count_connects(monkeypatch)
+    stream = SyncEventStream(ws_url=f"ws://127.0.0.1:{_free_port()}", max_reconnect_delay=0.01)
+
+    with stream:  # entering connects in the background; it does not raise
+        with pytest.raises(ConnectionRefusedError):
+            for _event in stream:
+                pass
+
+    assert attempts["n"] == 6
+
+
 async def test_multiple_events() -> None:
     """Stream should yield multiple events in order."""
 

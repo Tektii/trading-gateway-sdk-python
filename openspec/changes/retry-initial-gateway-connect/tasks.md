@@ -20,7 +20,7 @@
 
 ## 5. Sync stream
 
-- [ ] 5.1 Add sync tests in `tests/test_stream.py`: (a) a sync stream opened and iterated before a server is listening yields events once it starts; (b) with every attempt refused, entering `with` does not raise and iterating raises the connection error. Done when both tests pass (no production change is expected; if either fails, stop and report).
+- [x] 5.1 Add sync tests in `tests/test_stream.py`: (a) a sync stream opened and iterated before a server is listening yields events once it starts; (b) with every attempt refused, entering `with` does not raise and iterating raises the connection error. Done when both tests pass (no production change is expected; if either fails, stop and report).
 
 ## 6. Docs
 
