@@ -7,6 +7,7 @@ import contextlib
 import json
 import logging
 import random
+import socket
 import threading
 import time
 from datetime import UTC, datetime
@@ -1172,6 +1173,104 @@ async def test_reconnect_disabled_returns_on_disconnect() -> None:
 
     # Single connection, single event, no reconnect
     assert len(events) == 1
+
+
+# ---------------------------------------------------------------------------
+# First connection — retry, bound, non-retryable errors, close mid-retry
+# ---------------------------------------------------------------------------
+
+
+def _free_port() -> int:
+    """Return a local port with nothing listening on it."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _count_connects(monkeypatch) -> dict[str, int]:
+    """Count connection attempts (calls to ``AsyncEventStream._connect``)."""
+    calls = {"n": 0}
+    original = AsyncEventStream._connect
+
+    async def counting(self: AsyncEventStream) -> None:
+        calls["n"] += 1
+        await original(self)
+
+    monkeypatch.setattr(AsyncEventStream, "_connect", counting)
+    return calls
+
+
+async def _send_one_candle(ws) -> None:
+    await ws.send(json.dumps(_sample_candle("evt_first_connect")))
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(ws.wait_closed(), timeout=5.0)
+
+
+async def _collect_from_late_gateway(monkeypatch) -> tuple[list, dict[str, int]]:
+    """Open a stream before anything listens; start the gateway 0.3s later.
+
+    Jitter is pinned and the delay capped at 0.2s, so the first two attempts
+    are refused and the third connects.
+    """
+    monkeypatch.setattr(random, "random", lambda: 0.0)
+    attempts = _count_connects(monkeypatch)
+    port = _free_port()
+
+    async def serve_later():
+        await asyncio.sleep(0.3)
+        server, _ = await _run_ws_server(_send_one_candle, port=port)
+        return server
+
+    server_task = asyncio.create_task(serve_later())
+    events: list = []
+
+    async def collect() -> None:
+        stream = AsyncEventStream(ws_url=f"ws://127.0.0.1:{port}", max_reconnect_delay=0.2)
+        async with stream:
+            async for event in stream:
+                events.append(event)
+                break
+
+    try:
+        await asyncio.wait_for(collect(), timeout=10.0)
+    finally:
+        server = await server_task
+        server.close()
+        await server.wait_closed()
+    return events, attempts
+
+
+async def test_first_connect_retried_until_gateway_listens(monkeypatch) -> None:
+    events, attempts = await _collect_from_late_gateway(monkeypatch)
+
+    assert attempts["n"] >= 2
+    assert len(events) == 1
+    assert isinstance(events[0], CandleEvent)
+
+
+async def test_first_connect_retry_logs_connect_failed(monkeypatch, caplog) -> None:
+    with caplog.at_level(logging.WARNING, logger="tektii.stream"):
+        await _collect_from_late_gateway(monkeypatch)
+
+    retries = [r for r in caplog.records if "connect failed" in r.getMessage()]
+    assert retries
+    assert all(r.levelno == logging.WARNING for r in retries)
+    first = retries[0].getMessage()
+    assert "Connect call failed" in first  # names the error
+    assert "0.2s" in first
+    assert "attempt 1" in first
+    assert "disconnected" not in first
+
+
+async def test_first_connect_not_retried_when_reconnect_disabled(monkeypatch) -> None:
+    attempts = _count_connects(monkeypatch)
+    stream = AsyncEventStream(ws_url=f"ws://127.0.0.1:{_free_port()}", reconnect=False)
+
+    with pytest.raises(ConnectionRefusedError):
+        async with stream:
+            pass
+
+    assert attempts["n"] == 1
 
 
 async def test_multiple_events() -> None:

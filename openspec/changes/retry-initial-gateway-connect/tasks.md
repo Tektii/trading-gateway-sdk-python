@@ -1,6 +1,6 @@
 ## 1. Retry the first connection
 
-- [ ] 1.1 Add failing async tests in `tests/test_stream.py`: (a) a stream opened against a free local port connects and yields events once a server starts listening on that port shortly afterwards; (b) each refused attempt logs a warning containing "connect failed", the delay and the attempt number; (c) `reconnect=False` raises `ConnectionRefusedError` after one attempt. Use a small `max_reconnect_delay` so no test waits on real backoff. Done when the tests run and (a) and (b) fail against the current code.
+- [x] 1.1 Add failing async tests in `tests/test_stream.py`: (a) a stream opened against a free local port connects and yields events once a server starts listening on that port shortly afterwards; (b) each refused attempt logs a warning containing "connect failed", the delay and the attempt number; (c) `reconnect=False` raises `ConnectionRefusedError` after one attempt. Use a small `max_reconnect_delay` so no test waits on real backoff. Done when the tests run and (a) and (b) fail against the current code.
 - [ ] 1.2 Extract the backoff delay calculation and wait from `__aiter__` into a shared helper in `src/tektii/stream.py`, and add a retry loop to `AsyncEventStream.__aenter__` that uses it with the first-connect log wording. Done when the 1.1 tests pass and the existing stream tests still pass.
 
 ## 2. Bound the first connection
