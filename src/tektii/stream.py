@@ -186,8 +186,44 @@ class AsyncEventStream:
         _warn_if_ws_credentials_over_plaintext(ws_url, api_key)
 
     async def __aenter__(self) -> AsyncEventStream:
-        await self._connect()
-        return self
+        attempt = 0
+        while True:
+            try:
+                await self._connect()
+                return self
+            except (websockets.exceptions.WebSocketException, OSError) as err:
+                if not self._reconnect:
+                    raise
+                if not _is_retryable_handshake_error(err):
+                    logger.error(
+                        "WebSocket handshake failed with non-retryable error: %s",
+                        err,
+                    )
+                    raise
+                attempt += 1
+                limit = self._max_reconnect_attempts
+                if limit is not None and attempt > limit:
+                    logger.error("WebSocket connect attempts exhausted (%d) — giving up", limit)
+                    raise
+                await self._backoff(
+                    attempt,
+                    err,
+                    "WebSocket connect failed (%s), retrying in %.1fs (attempt %d)",
+                )
+
+    async def _backoff(self, attempt: int, err: BaseException, log_format: str) -> None:
+        """Log and wait out the backoff before retry ``attempt``.
+
+        Exponential backoff with jitter, then cap. Bounding the exponent keeps
+        ``2**attempt`` from exploding on long outages; applying the cap *after*
+        jitter prevents the documented max from being silently exceeded by up
+        to 50%. ``log_format`` takes the error, the delay and the attempt.
+        """
+        bounded_exp = min(attempt, _MAX_BACKOFF_EXPONENT)
+        raw_delay = (2**bounded_exp) * (0.5 + random.random())
+        delay = min(raw_delay, self._max_reconnect_delay)
+        logger.warning(log_format, err, delay, attempt)
+        await asyncio.sleep(delay)
 
     async def __aexit__(self, *args: Any) -> None:
         await self.close()
@@ -379,20 +415,11 @@ class AsyncEventStream:
                     )
                     raise
 
-                # Exponential backoff with jitter, then cap. Bounding the
-                # exponent keeps 2**attempt from exploding on long outages;
-                # applying the cap *after* jitter prevents the documented
-                # max from being silently exceeded by up to 50%.
-                bounded_exp = min(attempt, _MAX_BACKOFF_EXPONENT)
-                raw_delay = (2**bounded_exp) * (0.5 + random.random())
-                delay = min(raw_delay, self._max_reconnect_delay)
-                logger.warning(
-                    "WebSocket disconnected (%s), reconnecting in %.1fs (attempt %d)",
-                    err,
-                    delay,
+                await self._backoff(
                     attempt,
+                    err,
+                    "WebSocket disconnected (%s), reconnecting in %.1fs (attempt %d)",
                 )
-                await asyncio.sleep(delay)
 
 
 class SyncEventStream:
