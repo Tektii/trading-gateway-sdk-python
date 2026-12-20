@@ -1316,6 +1316,53 @@ async def test_first_connect_exhaustion_logged_at_error(monkeypatch, caplog) -> 
     assert any("connect attempts exhausted" in m for m in errors)
 
 
+async def test_reconnect_after_drop_not_bounded_by_first_connect_limit(monkeypatch) -> None:
+    """With ``max_reconnect_attempts=None`` the six-attempt bound is first-connect
+    only: after an established connection drops, the stream keeps retrying.
+    """
+    monkeypatch.setattr(random, "random", lambda: 0.0)
+    attempts = _count_connects(monkeypatch)
+    port = _free_port()
+
+    async def send_and_drop(ws):
+        await ws.send(json.dumps(_sample_candle(f"evt_drop_{attempts['n']}")))
+        await ws.close()
+
+    servers = [(await _run_ws_server(send_and_drop, port=port))[0]]
+
+    async def restart_after_many_refusals() -> None:
+        # One first connect plus at least nine reconnect attempts refused.
+        while attempts["n"] < 10:
+            await asyncio.sleep(0.005)
+        servers.append((await _run_ws_server(send_and_drop, port=port))[0])
+
+    events: list = []
+    tasks: list[asyncio.Task] = []
+
+    async def collect() -> None:
+        stream = AsyncEventStream(ws_url=f"ws://127.0.0.1:{port}", max_reconnect_delay=0.01)
+        async with stream:
+            async for event in stream:
+                events.append(event)
+                if len(events) == 2:
+                    break
+                servers[0].close()
+                await servers[0].wait_closed()
+                tasks.append(asyncio.create_task(restart_after_many_refusals()))
+
+    try:
+        await asyncio.wait_for(collect(), timeout=10.0)
+    finally:
+        for task in tasks:
+            task.cancel()
+        for server in servers:
+            server.close()
+            await server.wait_closed()
+
+    assert len(events) == 2
+    assert attempts["n"] >= 10
+
+
 async def test_multiple_events() -> None:
     """Stream should yield multiple events in order."""
 

@@ -56,6 +56,13 @@ _WS_CLOSE_TIMEOUT = 5.0
 # Bound exponential backoff so `2 ** attempt` never explodes on long outages.
 _MAX_BACKOFF_EXPONENT = 8  # 2**8 = 256s pre-cap
 
+# Retries for the *first* connection when ``max_reconnect_attempts`` is None:
+# six attempts, about a minute of backoff against a refused port. Enough to
+# ride out a gateway starting alongside the strategy, short enough that a
+# wrong port or a gateway that never comes up fails the strategy. Reconnects
+# after an established connection drops stay unbounded.
+_DEFAULT_FIRST_CONNECT_RETRIES = 5
+
 _LOCALHOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
 
 _EVENT_ID_PATTERN = re.compile(r'"event_id"\s*:\s*"([^"]*)"')
@@ -202,7 +209,9 @@ class AsyncEventStream:
                     raise
                 attempt += 1
                 limit = self._max_reconnect_attempts
-                if limit is not None and attempt > limit:
+                if limit is None:
+                    limit = _DEFAULT_FIRST_CONNECT_RETRIES
+                if attempt > limit:
                     logger.error("WebSocket connect attempts exhausted (%d) — giving up", limit)
                     raise
                 await self._backoff(
