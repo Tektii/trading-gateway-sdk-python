@@ -1562,6 +1562,23 @@ def test_sync_first_connect_exhausted_raises_on_iteration(monkeypatch) -> None:
     assert attempts["n"] == 6
 
 
+def test_sync_connection_error_delivered_after_loop_stops() -> None:
+    """Regression: the error must reach the iterator only once the background
+    loop has stopped. Delivered earlier, the ``with`` exit's ``close()`` saw a
+    running loop and scheduled ``AsyncEventStream.close()`` on it; the loop
+    then stopped before running it ("coroutine ... was never awaited").
+    The race is timing-dependent, so it is exercised several times.
+    """
+    for _ in range(10):
+        stream = SyncEventStream(ws_url=f"ws://127.0.0.1:{_free_port()}", reconnect=False)
+        with stream:
+            with pytest.raises(ConnectionRefusedError):
+                for _event in stream:
+                    pass
+            assert stream._loop is not None
+            assert not stream._loop.is_running()
+
+
 async def test_multiple_events() -> None:
     """Stream should yield multiple events in order."""
 
