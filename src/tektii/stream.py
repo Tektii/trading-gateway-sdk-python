@@ -564,19 +564,25 @@ class SyncEventStream:
         """Run the async event loop in a background thread."""
         assert self._loop is not None
         asyncio.set_event_loop(self._loop)
-        self._loop.run_until_complete(self._consume())
-        # Signal iterator to stop, carrying any clean end-of-backtest terminal
-        # so the iterator can fire the hook on the iterating thread.
+        error = self._loop.run_until_complete(self._consume())
+        # Signal iterator to stop, carrying any error and any clean
+        # end-of-backtest terminal so the iterator can raise it or fire the
+        # hook on the iterating thread. Sent only now, with the loop stopped:
+        # an error delivered while it still ran would let ``close()`` schedule
+        # a coroutine on a loop about to stop, which never runs it.
         terminal = self._async_stream._terminal_event if self._async_stream is not None else None
-        self._queue.put(_Sentinel(terminal=terminal))
+        self._queue.put(_Sentinel(error=error, terminal=terminal))
 
-    async def _consume(self) -> None:
+    async def _consume(self) -> Exception | None:
         """Consume async events and push to the sync queue.
 
         The inner ``AsyncEventStream`` has inline ACK disabled so the sync
         iterator can preserve the "ACK fires after user processes the event"
         guarantee across the thread boundary. The sync iterator ACKs from
         the main thread after each ``for`` body completes.
+
+        Returns the error that ended the stream, if any, for ``_run_loop``
+        to hand to the iterator once the loop has stopped.
         """
         self._async_stream = AsyncEventStream(
             ws_url=self._ws_url,
@@ -591,7 +597,8 @@ class SyncEventStream:
                 async for event in self._async_stream:
                     self._queue.put(event)
         except Exception as err:
-            self._queue.put(_Sentinel(error=err))
+            return err
+        return None
 
     def __iter__(self) -> Iterator[GatewayEvent]:
         # ``None`` = no event yielded yet; ``list`` = the user's for-body has
