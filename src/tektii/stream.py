@@ -189,7 +189,9 @@ class AsyncEventStream:
         self._max_reconnect_delay = max_reconnect_delay
         self._max_reconnect_attempts = max_reconnect_attempts
         self._ws: websockets.asyncio.client.ClientConnection | None = None
-        self._closed = False
+        # Set by ``close()``. An event rather than a flag so a backoff wait
+        # can end the moment the stream is closed.
+        self._closed = asyncio.Event()
         # Set when a clean end-of-backtest terminal is received, so the sync
         # wrapper can fire its hook on the iterating thread after the loop ends.
         self._terminal_event: BacktestCompleteEvent | None = None
@@ -200,8 +202,10 @@ class AsyncEventStream:
         while True:
             try:
                 await self._connect()
-                return self
             except (websockets.exceptions.WebSocketException, OSError) as err:
+                # Closed mid-attempt: end quietly, as a close mid-wait does.
+                if self._closed.is_set():
+                    return self
                 if not self._reconnect:
                     raise
                 if not _is_retryable_handshake_error(err):
@@ -217,25 +221,37 @@ class AsyncEventStream:
                 if attempt > limit:
                     logger.error("WebSocket connect attempts exhausted (%d) — giving up", limit)
                     raise
-                await self._backoff(
+                if await self._backoff(
                     attempt,
                     err,
                     "WebSocket connect failed (%s), retrying in %.1fs (attempt %d)",
-                )
+                ):
+                    return self
+            else:
+                # ``close()`` landed while the attempt was in flight and it
+                # succeeded anyway: drop the new socket rather than keep it.
+                if self._closed.is_set():
+                    await self.close()
+                return self
 
-    async def _backoff(self, attempt: int, err: BaseException, log_format: str) -> None:
+    async def _backoff(self, attempt: int, err: BaseException, log_format: str) -> bool:
         """Log and wait out the backoff before retry ``attempt``.
 
         Exponential backoff with jitter, then cap. Bounding the exponent keeps
         ``2**attempt`` from exploding on long outages; applying the cap *after*
         jitter prevents the documented max from being silently exceeded by up
         to 50%. ``log_format`` takes the error, the delay and the attempt.
+
+        The wait ends early if the stream is closed. Returns True when the
+        stream was closed, so the caller stops retrying.
         """
         bounded_exp = min(attempt, _MAX_BACKOFF_EXPONENT)
         raw_delay = (2**bounded_exp) * (0.5 + random.random())
         delay = min(raw_delay, self._max_reconnect_delay)
         logger.warning(log_format, err, delay, attempt)
-        await asyncio.sleep(delay)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._closed.wait(), timeout=delay)
+        return self._closed.is_set()
 
     async def __aexit__(self, *args: Any) -> None:
         await self.close()
@@ -254,8 +270,8 @@ class AsyncEventStream:
         )
 
     async def close(self) -> None:
-        """Close the WebSocket connection."""
-        self._closed = True
+        """Close the WebSocket connection, ending any pending retry wait."""
+        self._closed.set()
         if self._ws is not None:
             await self._ws.close()
             self._ws = None
@@ -322,7 +338,7 @@ class AsyncEventStream:
     async def __aiter__(self) -> AsyncIterator[GatewayEvent]:
         attempt = 0
 
-        while not self._closed:
+        while not self._closed.is_set():
             try:
                 if self._ws is None:
                     await self._connect()
@@ -405,7 +421,7 @@ class AsyncEventStream:
                 OSError,
             ) as err:
                 self._ws = None
-                if self._closed or not self._reconnect:
+                if self._closed.is_set() or not self._reconnect:
                     return
 
                 # Don't burn cycles on terminal handshake failures.
@@ -427,11 +443,12 @@ class AsyncEventStream:
                     )
                     raise
 
-                await self._backoff(
+                if await self._backoff(
                     attempt,
                     err,
                     "WebSocket disconnected (%s), reconnecting in %.1fs (attempt %d)",
-                )
+                ):
+                    return
 
 
 class SyncEventStream:

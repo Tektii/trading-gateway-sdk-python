@@ -1496,6 +1496,30 @@ async def test_close_while_waiting_to_reconnect_ends_iteration(monkeypatch) -> N
     assert attempts["n"] == 2
 
 
+async def test_connection_completed_after_close_is_dropped() -> None:
+    """A connect that completes after ``close()`` must not leave a live socket."""
+    client_closed = asyncio.Event()
+
+    async def handler(ws):
+        await ws.wait_closed()
+        client_closed.set()
+
+    server, url = await _run_ws_server(handler)
+    stream = AsyncEventStream(ws_url=url)
+    try:
+        await stream.close()
+        async with stream:
+            # Dropped inside __aenter__, not by __aexit__.
+            await asyncio.wait_for(client_closed.wait(), timeout=2.0)
+            assert stream._ws is None
+            events = [event async for event in stream]
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert events == []
+
+
 async def test_multiple_events() -> None:
     """Stream should yield multiple events in order."""
 

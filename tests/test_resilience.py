@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import random
 from datetime import datetime
+from typing import Any
 
 import httpx
 import pytest
@@ -475,17 +476,20 @@ async def test_reconnect_delay_respects_max(monkeypatch: pytest.MonkeyPatch) -> 
 
     We drive the reconnect loop without a real WebSocket by making
     ``_connect`` immediately raise ``ConnectionClosed``, and we capture
-    the recorded delays by patching ``asyncio.sleep`` on the stream module.
+    the recorded delays by patching ``asyncio.wait_for`` on the stream module
+    (the backoff waits on the stream's close event with the delay as timeout).
     """
     # Pin jitter to the upper bound so the computation is deterministic.
     monkeypatch.setattr(random, "random", lambda: 1.0)
 
     sleeps: list[float] = []
 
-    async def fake_sleep(delay: float) -> None:
-        sleeps.append(delay)
+    async def fake_wait_for(aw: Any, timeout: float) -> None:
+        sleeps.append(timeout)
+        aw.close()  # the close-event wait, never awaited
+        raise TimeoutError
 
-    monkeypatch.setattr(stream_mod.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(stream_mod.asyncio, "wait_for", fake_wait_for)
 
     stream = AsyncEventStream(
         ws_url="ws://localhost:1/v1/ws",

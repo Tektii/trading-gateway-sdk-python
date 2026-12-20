@@ -16,7 +16,7 @@
 ## 4. Interrupt a pending retry on close
 
 - [x] 4.1 Add failing tests: (a) an async stream retrying its first connection with a long delay returns from `__aenter__` promptly and without raising when `close()` is called from another task, and iterating it yields nothing; (b) a sync stream retrying its first connection with a delay longer than `close_timeout` has `close()` return in well under `close_timeout`, with no "did not exit" warning logged; (c) a stream waiting to reconnect after a drop ends its iteration promptly when closed. Done when the tests run and fail.
-- [ ] 4.2 Add a close event to `AsyncEventStream` that `close()` sets, wait on it with the delay as timeout in the shared backoff helper, and stop both retry loops when it is set. In `__aenter__`, close a socket whose connection completed after the stream was closed. Done when the 4.1 tests pass.
+- [x] 4.2 Add a close event to `AsyncEventStream` that `close()` sets, wait on it with the delay as timeout in the shared backoff helper, and stop both retry loops when it is set. In `__aenter__`, close a socket whose connection completed after the stream was closed. Done when the 4.1 tests pass.
 
 ## 5. Sync stream
 
