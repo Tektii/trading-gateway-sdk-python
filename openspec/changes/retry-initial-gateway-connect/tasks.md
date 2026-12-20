@@ -24,7 +24,7 @@
 
 ## 6. Docs
 
-- [ ] 6.1 Update the reconnect paragraph in `README.md`: the first connection is retried with the same backoff, gives up after six attempts (about a minute) unless `max_reconnect_attempts` is set, raises at once on 401/403 or a malformed URL, and the sync stream raises on iteration. Done when the paragraph states all four.
+- [x] 6.1 Update the reconnect paragraph in `README.md`: the first connection is retried with the same backoff, gives up after six attempts (about a minute) unless `max_reconnect_attempts` is set, raises at once on 401/403 or a malformed URL, and the sync stream raises on iteration. Done when the paragraph states all four.
 - [ ] 6.2 Update the `AsyncEventStream` and `SyncEventStream` docstrings and the module docstring in `src/tektii/stream.py` where they describe reconnection. Done when they describe the first-connect behaviour and its default bound.
 
 ## 7. Gates
