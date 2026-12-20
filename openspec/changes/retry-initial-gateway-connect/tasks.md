@@ -5,7 +5,7 @@
 
 ## 2. Bound the first connection
 
-- [ ] 2.1 Add failing async tests: (a) `max_reconnect_attempts=3` raises the connection error after exactly four attempts; (b) `max_reconnect_attempts=None` raises after exactly six attempts; (c) `max_reconnect_attempts=0` raises after one attempt; (d) exhaustion logs an error saying connect attempts were exhausted. Done when the tests run and (b) fails (it does not terminate within its timeout).
+- [x] 2.1 Add failing async tests: (a) `max_reconnect_attempts=3` raises the connection error after exactly four attempts; (b) `max_reconnect_attempts=None` raises after exactly six attempts; (c) `max_reconnect_attempts=0` raises after one attempt; (d) exhaustion logs an error saying connect attempts were exhausted. Done when the tests run and (b) fails (it does not terminate within its timeout).
 - [ ] 2.2 Add the internal default first-connect retry limit and apply it in `__aenter__` when `max_reconnect_attempts` is `None`, leaving `__aiter__` unbounded. Done when the 2.1 tests pass and an existing or new test shows a reconnect after a drop with `max_reconnect_attempts=None` still retries past six attempts.
 
 ## 3. Do not retry what cannot succeed

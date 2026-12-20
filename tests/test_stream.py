@@ -1273,6 +1273,49 @@ async def test_first_connect_not_retried_when_reconnect_disabled(monkeypatch) ->
     assert attempts["n"] == 1
 
 
+@pytest.mark.parametrize(
+    ("max_reconnect_attempts", "expected_attempts"),
+    [(3, 4), (None, 6), (0, 1)],
+)
+async def test_first_connect_gives_up_after_bounded_attempts(
+    monkeypatch, max_reconnect_attempts, expected_attempts
+) -> None:
+    """An explicit limit is used as given; ``None`` bounds the first connect to six."""
+    monkeypatch.setattr(random, "random", lambda: 0.0)
+    attempts = _count_connects(monkeypatch)
+    stream = AsyncEventStream(
+        ws_url=f"ws://127.0.0.1:{_free_port()}",
+        max_reconnect_delay=0.01,
+        max_reconnect_attempts=max_reconnect_attempts,
+    )
+
+    async def open_stream() -> None:
+        async with stream:
+            pass
+
+    with pytest.raises(ConnectionRefusedError):
+        await asyncio.wait_for(open_stream(), timeout=5.0)
+
+    assert attempts["n"] == expected_attempts
+
+
+async def test_first_connect_exhaustion_logged_at_error(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(random, "random", lambda: 0.0)
+    stream = AsyncEventStream(
+        ws_url=f"ws://127.0.0.1:{_free_port()}",
+        max_reconnect_delay=0.01,
+        max_reconnect_attempts=1,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="tektii.stream"):
+        with pytest.raises(ConnectionRefusedError):
+            async with stream:
+                pass
+
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert any("connect attempts exhausted" in m for m in errors)
+
+
 async def test_multiple_events() -> None:
     """Stream should yield multiple events in order."""
 
