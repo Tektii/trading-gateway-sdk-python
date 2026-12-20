@@ -11,6 +11,7 @@ import socket
 import threading
 import time
 from datetime import UTC, datetime
+from http import HTTPStatus
 
 import pytest
 import websockets
@@ -1361,6 +1362,46 @@ async def test_reconnect_after_drop_not_bounded_by_first_connect_limit(monkeypat
 
     assert len(events) == 2
     assert attempts["n"] >= 10
+
+
+async def test_first_connect_malformed_url_not_retried(monkeypatch) -> None:
+    attempts = _count_connects(monkeypatch)
+    stream = AsyncEventStream(ws_url="http://127.0.0.1:1/v1/ws", max_reconnect_delay=0.01)
+
+    with pytest.raises(websockets.exceptions.InvalidURI):
+        async with stream:
+            pass
+
+    assert attempts["n"] == 1
+
+
+@pytest.mark.parametrize("status", [HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN])
+async def test_first_connect_auth_rejection_not_retried(monkeypatch, status) -> None:
+    attempts = _count_connects(monkeypatch)
+
+    async def handler(ws):  # pragma: no cover — the handshake never completes
+        await ws.close()
+
+    def reject(connection, request):
+        return connection.respond(status, "rejected\n")
+
+    server = await websockets.asyncio.server.serve(
+        handler, "127.0.0.1", 0, process_request=reject
+    )
+    port = list(server.sockets)[0].getsockname()[1]
+    stream = AsyncEventStream(
+        ws_url=f"ws://127.0.0.1:{port}", api_key="bad", max_reconnect_delay=0.01
+    )
+
+    try:
+        with pytest.raises(websockets.exceptions.InvalidStatus):
+            async with stream:
+                pass
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert attempts["n"] == 1
 
 
 async def test_multiple_events() -> None:
