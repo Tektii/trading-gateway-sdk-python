@@ -137,6 +137,15 @@ The stream auto-reconnects with exponential backoff + jitter (capped at
 `max_reconnect_delay`), short-circuits on 401/403 handshake failures, and
 handles ping/pong heartbeats internally.
 
+The first connection is retried with the same backoff, so a strategy that
+starts before its gateway is listening connects once the gateway comes up.
+Unless `max_reconnect_attempts` is set, the first connection gives up after six
+attempts (about a minute) and raises the last connection error; reconnects
+after an established connection drops stay unbounded. A 401/403 handshake
+rejection or a malformed gateway URL raises at once. The async stream raises
+from `async with`; the sync stream connects in the background, so entering
+`with` never raises and the error is raised when you iterate the stream.
+
 A frame the SDK cannot parse — malformed JSON, or an event type this SDK
 version doesn't know — never kills the iterator. It is logged at `error`
 and yielded as an `UnknownEvent` carrying the frame verbatim:

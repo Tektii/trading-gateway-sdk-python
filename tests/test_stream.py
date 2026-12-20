@@ -7,9 +7,11 @@ import contextlib
 import json
 import logging
 import random
+import socket
 import threading
 import time
 from datetime import UTC, datetime
+from http import HTTPStatus
 
 import pytest
 import websockets
@@ -1172,6 +1174,469 @@ async def test_reconnect_disabled_returns_on_disconnect() -> None:
 
     # Single connection, single event, no reconnect
     assert len(events) == 1
+
+
+# ---------------------------------------------------------------------------
+# First connection — retry, bound, non-retryable errors, close mid-retry
+# ---------------------------------------------------------------------------
+
+
+def _free_port() -> int:
+    """Return a local port with nothing listening on it."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _count_connects(monkeypatch) -> dict[str, int]:
+    """Count connection attempts (calls to ``AsyncEventStream._connect``)."""
+    calls = {"n": 0}
+    original = AsyncEventStream._connect
+
+    async def counting(self: AsyncEventStream) -> None:
+        calls["n"] += 1
+        await original(self)
+
+    monkeypatch.setattr(AsyncEventStream, "_connect", counting)
+    return calls
+
+
+async def _send_one_candle(ws) -> None:
+    await ws.send(json.dumps(_sample_candle("evt_first_connect")))
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(ws.wait_closed(), timeout=5.0)
+
+
+async def _collect_from_late_gateway(monkeypatch) -> tuple[list, dict[str, int]]:
+    """Open a stream before anything listens; start the gateway 0.3s later.
+
+    Jitter is pinned and the delay capped at 0.2s, so the first two attempts
+    are refused and the third connects.
+    """
+    monkeypatch.setattr(random, "random", lambda: 0.0)
+    attempts = _count_connects(monkeypatch)
+    port = _free_port()
+
+    async def serve_later():
+        await asyncio.sleep(0.3)
+        server, _ = await _run_ws_server(_send_one_candle, port=port)
+        return server
+
+    server_task = asyncio.create_task(serve_later())
+    events: list = []
+
+    async def collect() -> None:
+        stream = AsyncEventStream(ws_url=f"ws://127.0.0.1:{port}", max_reconnect_delay=0.2)
+        async with stream:
+            async for event in stream:
+                events.append(event)
+                break
+
+    try:
+        await asyncio.wait_for(collect(), timeout=10.0)
+    finally:
+        server = await server_task
+        server.close()
+        await server.wait_closed()
+    return events, attempts
+
+
+async def test_first_connect_retried_until_gateway_listens(monkeypatch) -> None:
+    events, attempts = await _collect_from_late_gateway(monkeypatch)
+
+    assert attempts["n"] >= 2
+    assert len(events) == 1
+    assert isinstance(events[0], CandleEvent)
+
+
+async def test_first_connect_retry_logs_connect_failed(monkeypatch, caplog) -> None:
+    with caplog.at_level(logging.WARNING, logger="tektii.stream"):
+        await _collect_from_late_gateway(monkeypatch)
+
+    retries = [r for r in caplog.records if "connect failed" in r.getMessage()]
+    assert retries
+    assert all(r.levelno == logging.WARNING for r in retries)
+    first = retries[0].getMessage()
+    assert "Connect call failed" in first  # names the error
+    assert "0.2s" in first
+    assert "attempt 1" in first
+    assert "disconnected" not in first
+
+
+async def test_first_connect_not_retried_when_reconnect_disabled(monkeypatch) -> None:
+    attempts = _count_connects(monkeypatch)
+    stream = AsyncEventStream(ws_url=f"ws://127.0.0.1:{_free_port()}", reconnect=False)
+
+    with pytest.raises(ConnectionRefusedError):
+        async with stream:
+            pass
+
+    assert attempts["n"] == 1
+
+
+@pytest.mark.parametrize(
+    ("max_reconnect_attempts", "expected_attempts"),
+    [(3, 4), (None, 6), (0, 1)],
+)
+async def test_first_connect_gives_up_after_bounded_attempts(
+    monkeypatch, max_reconnect_attempts, expected_attempts
+) -> None:
+    """An explicit limit is used as given; ``None`` bounds the first connect to six."""
+    monkeypatch.setattr(random, "random", lambda: 0.0)
+    attempts = _count_connects(monkeypatch)
+    stream = AsyncEventStream(
+        ws_url=f"ws://127.0.0.1:{_free_port()}",
+        max_reconnect_delay=0.01,
+        max_reconnect_attempts=max_reconnect_attempts,
+    )
+
+    async def open_stream() -> None:
+        async with stream:
+            pass
+
+    with pytest.raises(ConnectionRefusedError):
+        await asyncio.wait_for(open_stream(), timeout=5.0)
+
+    assert attempts["n"] == expected_attempts
+
+
+async def test_first_connect_exhaustion_logged_at_error(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(random, "random", lambda: 0.0)
+    stream = AsyncEventStream(
+        ws_url=f"ws://127.0.0.1:{_free_port()}",
+        max_reconnect_delay=0.01,
+        max_reconnect_attempts=1,
+    )
+
+    with (
+        caplog.at_level(logging.WARNING, logger="tektii.stream"),
+        pytest.raises(ConnectionRefusedError),
+    ):
+        async with stream:
+            pass
+
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert any("connect attempts exhausted" in m for m in errors)
+
+
+async def test_reconnect_after_drop_not_bounded_by_first_connect_limit(monkeypatch) -> None:
+    """With ``max_reconnect_attempts=None`` the six-attempt bound is first-connect
+    only: after an established connection drops, the stream keeps retrying.
+    """
+    monkeypatch.setattr(random, "random", lambda: 0.0)
+    attempts = _count_connects(monkeypatch)
+    port = _free_port()
+
+    async def send_and_drop(ws):
+        await ws.send(json.dumps(_sample_candle(f"evt_drop_{attempts['n']}")))
+        await ws.close()
+
+    servers = [(await _run_ws_server(send_and_drop, port=port))[0]]
+
+    async def restart_after_many_refusals() -> None:
+        # One first connect plus at least nine reconnect attempts refused.
+        while attempts["n"] < 10:
+            await asyncio.sleep(0.005)
+        servers.append((await _run_ws_server(send_and_drop, port=port))[0])
+
+    events: list = []
+    tasks: list[asyncio.Task] = []
+
+    async def collect() -> None:
+        stream = AsyncEventStream(ws_url=f"ws://127.0.0.1:{port}", max_reconnect_delay=0.01)
+        async with stream:
+            async for event in stream:
+                events.append(event)
+                if len(events) == 2:
+                    break
+                servers[0].close()
+                await servers[0].wait_closed()
+                tasks.append(asyncio.create_task(restart_after_many_refusals()))
+
+    try:
+        await asyncio.wait_for(collect(), timeout=10.0)
+    finally:
+        for task in tasks:
+            task.cancel()
+        for server in servers:
+            server.close()
+            await server.wait_closed()
+
+    assert len(events) == 2
+    assert attempts["n"] >= 10
+
+
+async def test_first_connect_malformed_url_not_retried(monkeypatch) -> None:
+    attempts = _count_connects(monkeypatch)
+    stream = AsyncEventStream(ws_url="http://127.0.0.1:1/v1/ws", max_reconnect_delay=0.01)
+
+    with pytest.raises(websockets.exceptions.InvalidURI):
+        async with stream:
+            pass
+
+    assert attempts["n"] == 1
+
+
+@pytest.mark.parametrize("status", [HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN])
+async def test_first_connect_auth_rejection_not_retried(monkeypatch, status) -> None:
+    attempts = _count_connects(monkeypatch)
+
+    async def handler(ws):  # pragma: no cover — the handshake never completes
+        await ws.close()
+
+    def reject(connection, request):
+        return connection.respond(status, "rejected\n")
+
+    server = await websockets.asyncio.server.serve(handler, "127.0.0.1", 0, process_request=reject)
+    port = list(server.sockets)[0].getsockname()[1]
+    stream = AsyncEventStream(
+        ws_url=f"ws://127.0.0.1:{port}", api_key="bad", max_reconnect_delay=0.01
+    )
+
+    try:
+        with pytest.raises(websockets.exceptions.InvalidStatus):
+            async with stream:
+                pass
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert attempts["n"] == 1
+
+
+async def _wait_until_backing_off(attempts: dict[str, int], n: int) -> None:
+    """Wait for the ``n``th attempt, then let its refusal reach the backoff wait."""
+    async with asyncio.timeout(5.0):
+        while attempts["n"] < n:
+            await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+
+
+async def test_close_during_first_connect_retry_ends_stream_quietly(monkeypatch) -> None:
+    # Jitter pinned high: the first backoff wait is 3s.
+    monkeypatch.setattr(random, "random", lambda: 1.0)
+    attempts = _count_connects(monkeypatch)
+    stream = AsyncEventStream(ws_url=f"ws://127.0.0.1:{_free_port()}", max_reconnect_delay=30.0)
+    events: list = []
+
+    async def consume() -> None:
+        async with stream:
+            async for event in stream:
+                events.append(event)
+
+    task = asyncio.create_task(consume())
+    try:
+        await _wait_until_backing_off(attempts, 1)
+        await stream.close()
+        await asyncio.wait_for(task, timeout=1.0)  # raises if consume() raised
+    finally:
+        task.cancel()
+
+    assert events == []
+    assert attempts["n"] == 1
+
+
+def test_sync_close_during_first_connect_retry_is_prompt_and_quiet(monkeypatch, caplog) -> None:
+    # Jitter pinned high: the first backoff wait (3s) outlasts close_timeout.
+    monkeypatch.setattr(random, "random", lambda: 1.0)
+    attempts = _count_connects(monkeypatch)
+    stream = SyncEventStream(
+        ws_url=f"ws://127.0.0.1:{_free_port()}",
+        max_reconnect_delay=30.0,
+        close_timeout=2.0,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="tektii.stream"):
+        with stream:
+            deadline = time.monotonic() + 5.0
+            while attempts["n"] < 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            time.sleep(0.05)
+            t0 = time.perf_counter()
+        elapsed = time.perf_counter() - t0
+
+    assert attempts["n"] == 1
+    assert elapsed < 1.0
+    assert not [r for r in caplog.records if "did not exit" in r.getMessage()]
+
+
+async def test_close_while_waiting_to_reconnect_ends_iteration(monkeypatch) -> None:
+    # Jitter pinned high: the first backoff wait is 3s.
+    monkeypatch.setattr(random, "random", lambda: 1.0)
+    attempts = _count_connects(monkeypatch)
+    port = _free_port()
+
+    async def send_and_drop(ws):
+        await ws.send(json.dumps(_sample_candle("evt_before_drop")))
+        await ws.close()
+
+    server, url = await _run_ws_server(send_and_drop, port=port)
+    stream = AsyncEventStream(ws_url=url, max_reconnect_delay=30.0)
+    events: list = []
+
+    async def consume() -> None:
+        async with stream:
+            async for event in stream:
+                events.append(event)
+                # Stop listening, so the reconnect after the drop is refused.
+                server.close()
+                await server.wait_closed()
+
+    task = asyncio.create_task(consume())
+    try:
+        await _wait_until_backing_off(attempts, 2)
+        await stream.close()
+        await asyncio.wait_for(task, timeout=1.0)  # raises if consume() raised
+    finally:
+        task.cancel()
+        server.close()
+        await server.wait_closed()
+
+    assert len(events) == 1
+    assert attempts["n"] == 2
+
+
+async def test_connection_completed_after_close_is_dropped() -> None:
+    """A connect that completes after ``close()`` must not leave a live socket."""
+    client_closed = asyncio.Event()
+
+    async def handler(ws):
+        await ws.wait_closed()
+        client_closed.set()
+
+    server, url = await _run_ws_server(handler)
+    stream = AsyncEventStream(ws_url=url)
+    try:
+        await stream.close()
+        async with stream:
+            # Dropped inside __aenter__, not by __aexit__.
+            await asyncio.wait_for(client_closed.wait(), timeout=2.0)
+            assert stream._ws is None
+            events = [event async for event in stream]
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert events == []
+
+
+async def test_reconnect_completed_after_close_is_dropped(monkeypatch) -> None:
+    """A connect made by the iterator that completes after ``close()`` must not
+    leave the iteration blocked on a live socket nobody will close.
+    """
+    client_closed = asyncio.Event()
+
+    async def handler(ws):
+        await ws.wait_closed()
+        client_closed.set()
+
+    original = AsyncEventStream._connect
+
+    async def connect_then_closed(self: AsyncEventStream) -> None:
+        await original(self)
+        # ``close()`` landed mid-connect: ``_ws`` was still None, so all it
+        # could do was set the close event.
+        self._closed.set()
+
+    monkeypatch.setattr(AsyncEventStream, "_connect", connect_then_closed)
+    server, url = await _run_ws_server(handler)
+    stream = AsyncEventStream(ws_url=url)
+
+    async def iterate() -> list:
+        # No ``async with``: the iterator makes the connection itself, as it
+        # does when reconnecting.
+        return [event async for event in stream]
+
+    try:
+        events = await asyncio.wait_for(iterate(), timeout=2.0)
+        await asyncio.wait_for(client_closed.wait(), timeout=2.0)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert events == []
+    assert stream._ws is None
+
+
+def test_sync_close_immediately_after_enter_is_prompt_and_quiet(monkeypatch, caplog) -> None:
+    """``close()`` before the background loop has started must still stop a
+    first connection that would otherwise retry for about a minute.
+    """
+    # Jitter pinned high: the first backoff wait (3s) outlasts close_timeout.
+    monkeypatch.setattr(random, "random", lambda: 1.0)
+    stream = SyncEventStream(
+        ws_url=f"ws://127.0.0.1:{_free_port()}",
+        max_reconnect_delay=30.0,
+        close_timeout=2.0,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="tektii.stream"):
+        t0 = time.perf_counter()
+        with stream:
+            pass
+        elapsed = time.perf_counter() - t0
+
+    assert elapsed < 1.0
+    assert not [r for r in caplog.records if "did not exit" in r.getMessage()]
+
+
+async def test_sync_first_connect_retried_until_gateway_listens(monkeypatch) -> None:
+    # Jitter pinned and delay capped at 0.2s: the gateway starts after 0.3s.
+    monkeypatch.setattr(random, "random", lambda: 0.0)
+    port = _free_port()
+
+    def run_sync_iter() -> list:
+        stream = SyncEventStream(ws_url=f"ws://127.0.0.1:{port}", max_reconnect_delay=0.2)
+        with stream:
+            for event in stream:
+                return [event]
+        return []
+
+    async def serve_later():
+        await asyncio.sleep(0.3)
+        server, _ = await _run_ws_server(_send_one_candle, port=port)
+        return server
+
+    server_task = asyncio.create_task(serve_later())
+    try:
+        events = await asyncio.wait_for(asyncio.to_thread(run_sync_iter), timeout=10.0)
+    finally:
+        server = await server_task
+        server.close()
+        await server.wait_closed()
+
+    assert len(events) == 1
+    assert isinstance(events[0], CandleEvent)
+
+
+def test_sync_first_connect_exhausted_raises_on_iteration(monkeypatch) -> None:
+    monkeypatch.setattr(random, "random", lambda: 0.0)
+    attempts = _count_connects(monkeypatch)
+    stream = SyncEventStream(ws_url=f"ws://127.0.0.1:{_free_port()}", max_reconnect_delay=0.01)
+
+    # Entering connects in the background and does not raise; iterating does.
+    with stream, pytest.raises(ConnectionRefusedError):
+        for _event in stream:
+            pass
+
+    assert attempts["n"] == 6
+
+
+def test_sync_connection_error_delivered_after_loop_stops() -> None:
+    """Regression: the error must reach the iterator only once the background
+    loop has stopped. Delivered earlier, the ``with`` exit's ``close()`` saw a
+    running loop and scheduled ``AsyncEventStream.close()`` on it; the loop
+    then stopped before running it ("coroutine ... was never awaited").
+    The race is timing-dependent, so it is exercised several times.
+    """
+    for _ in range(10):
+        stream = SyncEventStream(ws_url=f"ws://127.0.0.1:{_free_port()}", reconnect=False)
+        with stream:
+            with pytest.raises(ConnectionRefusedError):
+                for _event in stream:
+                    pass
+            assert stream._loop is not None
+            assert not stream._loop.is_running()
 
 
 async def test_multiple_events() -> None:
