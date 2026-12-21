@@ -29,7 +29,7 @@ src/tektii/
 
 ```bash
 uv sync                          # Install all deps (runtime + dev)
-uv run pytest                    # Run tests (156 tests)
+uv run pytest                    # Run tests
 uv run pytest -v                 # Verbose test output
 uv run ruff check src/ tests/    # Lint
 uv run mypy src/                 # Type check (note: not --strict, generated code has issues)
@@ -37,31 +37,19 @@ uv run mypy src/                 # Type check (note: not --strict, generated cod
 ./scripts/generate.sh --check    # Check if models are out of date (CI drift check)
 ```
 
-## Specs and Change Management (OpenSpec)
+## Workflow
 
-Work is specced with [OpenSpec](https://github.com/Fission-AI/OpenSpec) in `openspec/`, committed in full. One change = one feature or gap.
+No spec harness. Describe the change, build it, ship it. The what and the why of the product live in the Tektii Google Drive, not in this repo.
 
-- `openspec/specs/` — living specs, the source of truth for current behaviour
-- `openspec/changes/` — in-flight proposals (proposal, design, delta specs, tasks); archived to `openspec/changes/archive/`
-- `openspec/config.yaml` — project context and the rules for each artifact, apply and archive
+1. **Build** — work **test-first** on a branch (never `main`): failing test, then minimum code to pass. Stage files by name.
+2. **Quality gates** — what CI runs: `uv run ruff check src/ tests/`, `uv run ruff format --check src/ tests/`, `uv run mypy src/`, `uv run pytest --cov --cov-fail-under=85`; plus `./scripts/generate.sh --check` when models are involved.
+3. **Ship** — push the branch, `gh pr create`, then work Copilot's review through the `pr-review` skill (`.claude/skills/pr-review/`) and stop. The PR title must be a lowercase [Conventional Commit](https://www.conventionalcommits.org/) — pull requests are squash-merged and release-please derives the version bump and `CHANGELOG.md` from it, so never hand-edit `CHANGELOG.md` or `src/tektii/_version.py`. A breaking public API change uses `!` and a `BREAKING CHANGE:` footer. Never merge a pull request and never enable auto-merge; the maintainer merges.
 
-Run `openspec init --tools claude` once to generate the local `/opsx:*` commands and skills (git-ignored).
+**Docs-only changes go straight to `main`.** A change that touches only Markdown files — a `README.md` or `CLAUDE.md` fix — is committed on `main` and pushed directly, with no branch or pull request. Use a `docs` or `chore` commit type so release-please cuts no release. Anything that touches code, tests, config, CI, dependencies or `.claude/` goes through a pull request as above.
 
-1. **Explore** (optional) — `/opsx:explore` to investigate before committing to a change. The outcome is a proposal, or nothing.
-2. **Propose** — `/opsx:propose "<idea>"` writes `proposal.md`, delta specs, `design.md` (when warranted) and `tasks.md`. Reviewed before any code.
-3. **Apply** — `/opsx:apply` works the tasks **test-first** on a branch (never `main`): failing test, then minimum code to pass. One commit per task, files staged by name.
-4. **Quality gates** — what CI runs: `uv run ruff check src/ tests/`, `uv run ruff format --check src/ tests/`, `uv run mypy src/`, `uv run pytest --cov --cov-fail-under=85`; plus `./scripts/generate.sh --check` when models are involved.
-5. **Ship** — push the branch, `gh pr create`, then work Copilot's review through the `pr-review` skill (`.claude/skills/pr-review/`) and stop. The change's OpenSpec artifacts ship in the same pull request as its code. The PR title must be a lowercase [Conventional Commit](https://www.conventionalcommits.org/) — pull requests are squash-merged and release-please derives the version bump and `CHANGELOG.md` from it, so never hand-edit `CHANGELOG.md` or `src/tektii/_version.py`. Never merge a pull request and never enable auto-merge; the maintainer merges.
-6. **Verify** — `/opsx:verify` checks the merged code against the change's specs and tasks. Always run `/opsx:verify` before archiving; never fold it into apply.
-7. **Archive** — `/opsx:archive`, only after the pull request is merged, merges the delta specs into `openspec/specs/` and moves the change to `changes/archive/`. The archive is docs-only: commit it straight to `main` (below).
+`.worktreeinclude` lists the git-ignored files (`.claude/settings.local.json`) copied into a new `claude --worktree` checkout; add to it when a session needs another.
 
-**Docs-only changes go straight to `main`.** A change that touches only Markdown files and `openspec/` — an archive, a spec or proposal edit, a `README.md` or `CLAUDE.md` fix — is committed on `main` and pushed directly, with no branch or pull request. Use a `docs` or `chore` commit type so release-please cuts no release. Anything that touches code, tests, config, CI, dependencies or `.claude/` goes through a pull request as above.
-
-`.worktreeinclude` lists the git-ignored files (`.claude/settings.local.json`, the generated `/opsx:*` commands and skills) copied into a new `claude --worktree` checkout; add to it when a session needs another.
-
-`openspec list` shows in-flight changes; `openspec validate --all` checks them.
-
-**This repo is public.** Everything under `openspec/` must stand on its own — no private ticket ids, internal links, or commercial context. The public Python API is the contract: a change that alters it says so.
+**This repo is public.** Nothing committed here carries private ticket ids, internal links, or commercial context. The public Python API is the contract — everything in `tektii.__all__`, the client method signatures, the model and event types, and the exception hierarchy: a change that alters it says so.
 
 ## Model Generation
 
