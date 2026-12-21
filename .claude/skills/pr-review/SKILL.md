@@ -72,22 +72,21 @@ gh api graphql -f query='query($owner:String!,$name:String!,$n:Int!){repository(
 ## 3. Fix or decline each finding
 
 Copilot's review is an opinion, not a verdict. It reads the diff without the
-change's proposal, design, specs or the decisions behind them, so it will flag
+intent or the decisions behind the change, so it will flag
 deliberate choices as mistakes and miss what the change was for. You have that
 context; weigh each finding against it and the code, and act only on what
 survives. The bias runs the other way too: you just wrote this code, and a
 finding that stings is not wrong for stinging. Decline for a reason you can
 state, never to defend the work.
 
-Fix a real defect, or a breach of `openspec/config.yaml` `context:`,
-`CLAUDE.md` or `CONTRIBUTING.md`. Decline when the finding:
+Fix a real defect, or a breach of `CLAUDE.md` or `CONTRIBUTING.md`. Decline
+when the finding:
 
-- contradicts a decision in the change's `design.md` — cite it as
-  `<change> design D<n>`;
+- contradicts a deliberate decision of the change — say which and why;
 - asks for style the house rules don't hold, or work outside the change's
   scope;
-- would change behaviour a spec records, or the public Python API beyond what
-  the change proposed. That is a change to the change, not a review fix:
+- would change documented behaviour, or the public Python API beyond what
+  the change set out to do. That is a change to the change, not a review fix:
   decline it and name it in the closing comment for the maintainer.
 
 ## 4. Push the fixes
@@ -132,28 +131,10 @@ round 2's fixes land unreviewed, and the closing comment lists them under
 Fixed like any other.
 
 "Left for the maintainer" is not a round-2 verdict. It is only for a finding
-step 3 says would change recorded behaviour or the public API: reply "Left for
+step 3 says would change documented behaviour or the public API: reply "Left for
 the maintainer: <why>", resolve, and list it in the closing comment.
 
 ## 7. Check it merges
-
-First the delta specs, conflict or not. A change's OpenSpec artifacts ship in
-the same pull request as its code, and a change archived on `main` since this
-branch was cut may have rewritten a requirement this change's `MODIFIED` delta
-copies; the two live in different files, so git merges them cleanly and the
-stale copy reverts the requirement at archive.
-
-```bash
-git fetch origin && git diff --stat HEAD...origin/main -- openspec/specs/
-```
-
-Nothing listed, or no change under `openspec/changes/` in this pull request:
-nothing to do. Otherwise, for each spec listed that this change has a delta
-for, rebuild the delta's `MODIFIED` requirements from `origin/main`'s current
-text: start from what `main` now holds, every scenario included, and re-make
-this change's own edits on top. Then `openspec validate <change>`, commit and
-push as in step 4. If `main` and this change altered the same behaviour in
-ways that cannot both hold, that is a decision: stop and ask the maintainer.
 
 Pull requests merge by squash, so a branch that is only behind `main` needs
 nothing more, and the pull request title becomes the commit on `main`: it must
@@ -164,8 +145,7 @@ enforces and release-please reads. A conflict does need work:
 gh pr view $N --json mergeable,mergeStateStatus   # UNKNOWN means GitHub is still computing: ask again
 ```
 
-On `CONFLICTING`, rebase — after the delta-spec check above, which reads
-nothing once the branch sits on `origin/main`:
+On `CONFLICTING`, rebase:
 
 ```bash
 git rebase origin/main
