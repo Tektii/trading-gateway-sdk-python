@@ -38,7 +38,7 @@ dependencies = [
     # Pinned away from the legacy websockets client. websockets 14 is the
     # first release where the asyncio.client API that we use is the default
     # supported shape; avoiding <14 prevents import-path churn on upgrade.
-    "websockets>=14,<17",
+    "websockets>=14,<18",
     "pydantic>=2.5,<3",
 ]
 
@@ -130,7 +130,7 @@ select = ["E", "W", "F", "I", "UP", "B", "C4", "PL", "SIM"]
 "src/tektii/_generated/*" = ["E501", "PLR0911", "PLR0912", "PLR0913"]
 "src/tektii/async_client.py" = ["PLR0913", "PLC0415"]
 "src/tektii/client.py" = ["PLR0913", "PLC0415"]
-"src/tektii/stream.py" = ["PLR0912", "PLR0913"]
+"src/tektii/stream.py" = ["PLR0912", "PLR0913", "PLR0917"]
 "tests/*" = ["PLR2004"]
 
 [tool.mypy]
