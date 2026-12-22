@@ -16,6 +16,10 @@ updates:
   - package-ecosystem: "uv"
     directory: "/"
     multi-ecosystem-group: "dependencies"
+    # Titles must pass the "Validate PR title" check.
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     patterns:
       - "*"
     labels:
@@ -30,6 +34,10 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     multi-ecosystem-group: "dependencies"
+    # Titles must pass the "Validate PR title" check.
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     patterns:
       - "*"
     labels:
