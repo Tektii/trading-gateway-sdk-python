@@ -36,6 +36,41 @@ async def _run_ws_server(handler, port: int = 0):
 
 
 # ---------------------------------------------------------------------------
+# Authentication
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("api_key", "expected"), [("test-key", "Bearer test-key"), (None, None)])
+@pytest.mark.parametrize("stream_cls", [AsyncEventStream, SyncEventStream])
+async def test_api_key_sent_on_websocket_handshake(stream_cls, api_key, expected) -> None:
+    """The handshake carries the API key as a bearer token, and nothing without one."""
+    received: list[str | None] = []
+
+    async def handler(ws):
+        received.append(ws.request.headers.get("Authorization"))
+        await ws.close()
+
+    server, url = await _run_ws_server(handler)
+    stream = stream_cls(ws_url=url, api_key=api_key, reconnect=False)
+
+    def drain_sync() -> None:
+        with stream:
+            list(stream)
+
+    try:
+        if isinstance(stream, SyncEventStream):
+            await asyncio.to_thread(drain_sync)
+        else:
+            async with stream:
+                assert [event async for event in stream] == []
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert received == [expected]
+
+
+# ---------------------------------------------------------------------------
 # Event parsing
 # ---------------------------------------------------------------------------
 
@@ -903,6 +938,61 @@ async def test_sync_stream_auto_ack_after_processing() -> None:
     assert received_acks[0]["events_processed"] == ["evt_sync_001"]
 
 
+async def test_sync_stream_ack_withheld_until_user_body_runs() -> None:
+    """No ACK may reach the server while the user's for-body is still running.
+
+    The engine advances simulated time on the ACK, so an early one lets the
+    market move before the strategy has acted on the event.
+    """
+    ack_received = threading.Event()
+
+    async def handler(ws):
+        await ws.send(json.dumps(_sample_candle("evt_sync_held")))
+        with contextlib.suppress(websockets.exceptions.ConnectionClosed):
+            async for raw in ws:
+                if json.loads(raw).get("type") == "event_ack":
+                    ack_received.set()
+
+    server, url = await _run_ws_server(handler)
+
+    def run_sync_iter() -> bool:
+        with SyncEventStream(ws_url=url, reconnect=False) as stream:
+            for _event in stream:
+                acked_during_body = ack_received.wait(timeout=0.3)
+                break
+        return acked_during_body
+
+    try:
+        acked_during_body = await asyncio.to_thread(run_sync_iter)
+        acked_after_body = await asyncio.to_thread(ack_received.wait, 3.0)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert not acked_during_body
+    assert acked_after_body
+
+
+async def test_sync_stream_context_manager_returns_the_stream() -> None:
+    """``with SyncEventStream(...) as stream`` binds the stream itself."""
+
+    async def handler(ws):
+        await ws.close()
+
+    server, url = await _run_ws_server(handler)
+
+    def enter() -> bool:
+        stream = SyncEventStream(ws_url=url, reconnect=False)
+        with stream as entered:
+            return entered is stream
+
+    try:
+        assert await asyncio.to_thread(enter)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
 async def test_sync_stream_ack_without_event_id_sends_empty_list() -> None:
     """SyncEventStream must ACK every yielded event, including those without
     ``event_id`` — same contract as the async path. The frame carries an
@@ -1179,6 +1269,39 @@ async def test_reconnect_disabled_returns_on_disconnect() -> None:
 # ---------------------------------------------------------------------------
 # First connection — retry, bound, non-retryable errors, close mid-retry
 # ---------------------------------------------------------------------------
+
+
+async def test_reconnect_attempts_reset_after_successful_connection(monkeypatch) -> None:
+    """``max_reconnect_attempts`` bounds one outage, not the stream's lifetime.
+
+    Each connection delivers an event and then drops. With a limit of one,
+    several separate drops must not add up to exhaustion.
+    """
+    monkeypatch.setattr(random, "random", lambda: 0.0)
+
+    async def send_and_drop(ws):
+        await ws.send(json.dumps(_sample_candle("evt_reset")))
+        # An abnormal code: a clean close does not count as an attempt.
+        await ws.close(code=1011, reason="server bounce")
+
+    server, url = await _run_ws_server(send_and_drop)
+    events: list = []
+
+    async def collect() -> None:
+        stream = AsyncEventStream(ws_url=url, max_reconnect_delay=0.01, max_reconnect_attempts=1)
+        async with stream:
+            async for event in stream:
+                events.append(event)
+                if len(events) == 4:
+                    break
+
+    try:
+        await asyncio.wait_for(collect(), timeout=10.0)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert len(events) == 4
 
 
 def _free_port() -> int:
