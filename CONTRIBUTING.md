@@ -87,6 +87,9 @@ gateway to catch drift.
 - [ ] Public API additions are exported from `src/tektii/__init__.py`
       and added to `__all__`.
 
+Claude reviews pull requests from branches in this repository, but not those
+from forks or Dependabot, because GitHub withholds the secret it needs.
+
 ## Reporting bugs
 
 Open an issue at

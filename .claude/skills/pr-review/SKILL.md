@@ -1,26 +1,36 @@
 ---
 name: pr-review
-description: Copilot's review on a change's pull request — waiting for it, fixing or declining each finding, answering and resolving every thread, re-requesting once, then checking the pull request merges cleanly onto main. Use straight after `gh pr create`.
+description: Claude's review on a pull request — waiting for it, fixing or declining each finding, answering and resolving every thread, then checking the pull request merges cleanly onto main. Use in a worktree session straight after `gh pr create`.
 ---
 
-# Working Copilot's review
+# Working Claude's review
 
-The ruleset on `main` requests Copilot's review when the pull request opens.
-Copilot only ever comments — it never approves — so the pull request is ready
-for the maintainer when it merges cleanly onto `main`, its checks are green,
-every review thread is resolved and the closing comment is posted. Never merge,
-never enable auto-merge.
+`.github/workflows/claude-code-review.yml` has Claude review a pull request
+when it opens, then review each later push: only what the push changed, for at
+most three rounds. Claude only ever comments — it never approves — so the pull
+request is ready for the maintainer when it merges cleanly onto `main`, its
+checks are green, every review thread is resolved and the closing comment is
+posted. Never merge, never enable auto-merge.
 
-At most two rounds. Round 1 is the review the ruleset requested. Round 2 runs
-only if round 1 pushed code and its status line was not 🟢 "Approval
-recommended". Both rounds fix and push; what bounds the loop is that round 2's
-fixes get no third review.
+A green review check means Claude reviewed that exact commit and posted a
+summary. Red means it did not. Never call an unreviewed commit reviewed, and
+never read silence as a pass. Drafts, release-please pull requests, and pull
+requests from forks or Dependabot are not reviewed.
 
-## 1. Wait for the review of the head commit
+GitHub Copilot may also leave threads. Work them like Claude's, because `main`
+needs every thread resolved, but never wait for Copilot or request it.
 
-A review counts only if its commit is the pull request's current head. The
-wait is a script, because a session's permission check refuses the same loop
-typed inline. Run it in the background, never behind a foreground sleep:
+Work a whole round before pushing: fix every finding, then push once, because
+each push spends a round. After round three, stop: if Claude is still finding
+real defects, the approach is the problem, so say that to the maintainer. Never
+close and reopen the pull request to get more rounds; that is the maintainer's
+call.
+
+## 1. Wait for the review
+
+The review is a workflow run on the pull request's latest commit. The wait is a
+script, because a session's permission check refuses the same loop typed
+inline. Run it in the background, never behind a foreground sleep:
 
 ```bash
 .claude/skills/pr-review/wait-for-review.sh <pr number>
@@ -30,36 +40,25 @@ Shell variables do not outlive a call, so each command below sets its own `N`
 and `REPO`.
 
 Exit 2 means `gh` itself failed (auth, rate limit, network), not that the
-review is missing: read the error, fix it and run the script again without
-re-requesting.
+review is missing: read the error, fix it and run the script again.
 
-It gives up after 15 minutes (exit 1). If nothing has come by then, re-request once
-(`gh pr edit $N --add-reviewer @copilot`) and run it again. Still nothing:
-post a pull request comment saying Copilot never reviewed, tell the
-maintainer, stop. That re-request retries a request that went unanswered; it
-is allowed once per round and is not a further round. The bound is two
-reviews, not two requests.
+Exit 3 means the run failed. Read why with the command the script prints,
+re-run it once (`gh run rerun <run id> --failed`) and run the script again.
+Exit 1 means no run started, or it did not finish in 35 minutes. On exit 1, or
+a second exit 3: post a pull request comment saying which commit Claude did not
+review and why, tell the maintainer, stop. Two failures are expected, so do not
+re-run them: the round limit, and a pull request that edits
+`claude-code-review.yml`, which the action refuses to review. For that one, run
+`/code-review high` locally, work its findings, and say in the closing comment
+that the review was local. A run that fails on authentication or a usage limit
+is the maintainer's to fix.
 
 ## 2. Read it
 
-- The review body, whole. Print it and read every line — never grep it, never
-  `head` it:
+Claude posts each finding as an inline comment, which is a review thread. Every
+round also posts one summary comment: the number of findings, the risk tier,
+and what Claude could not check.
 
-```bash
-N=<pr number>; REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner)
-HEAD=$(gh pr view $N --json headRefOid -q .headRefOid)
-gh api "repos/$REPO/pulls/$N/reviews?per_page=100" \
-  --jq "[.[] | select(.user.login == \"copilot-pull-request-reviewer[bot]\" and .commit_id == \"$HEAD\")] | last | .body" \
-  | perl -pe 's/<picture>.*?alt="([^"]*)".*?<\/picture>/[$1]/g'   # severity icons down to their label
-```
-
-  A finding linked as `#discussion_r…` has a thread below. One given as a
-  `path:line` with no such link has none and lives only here; a round 2 body
-  files these under a collapsed "Previously missed". The "Findings:" line
-  is no count of them — it has read "None" above a real finding. The status
-  line is the cross-check: under anything but 🟢 there is a finding, so if you
-  hold none, read again. "Resolved since last review" needs nothing. List
-  every body-only finding before going on; step 8 accounts for each.
 - The unresolved threads:
 
 ```bash
@@ -69,27 +68,43 @@ gh api graphql -f query='query($owner:String!,$name:String!,$n:Int!){repository(
   --jq '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved | not)'
 ```
 
+- The summaries, whole — never grep them, never `head` them:
+
+```bash
+N=<pr number>; REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner)
+gh api "repos/$REPO/issues/$N/comments?per_page=100" \
+  --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- claude-review sha="))) | .body'
+```
+
+  A summary that names files Claude did not read, or something it could not
+  check, is unfinished review: check it yourself and say so in the closing
+  comment.
+
 ## 3. Fix or decline each finding
 
-Copilot's review is an opinion, not a verdict. It reads the diff without the
-intent or the decisions behind the change, so it will flag
-deliberate choices as mistakes and miss what the change was for. You have that
-context; weigh each finding against it and the code, and act only on what
-survives. The bias runs the other way too: you just wrote this code, and a
-finding that stings is not wrong for stinging. Decline for a reason you can
-state, never to defend the work.
+Claude's review is an opinion, not a verdict. It reads the diff, the pull
+request's description and `CLAUDE.md`, but not the conversation or the decisions
+behind the work, so it will flag deliberate choices as mistakes and miss what
+the pull request was for. You have that context; weigh each finding against it
+and the code, and act only on what survives. The bias runs the other way too:
+you just wrote this code, and a finding that stings is not wrong for stinging.
+Decline for a reason you can state, never to defend the work.
 
-Fix a real defect, or a breach of `CLAUDE.md` or `CONTRIBUTING.md`. Decline
-when the finding:
+Fix a real defect, or a breach of `CLAUDE.md` or `CONTRIBUTING.md`.
+Decline when the finding:
 
 - contradicts a deliberate decision of the change — say which and why;
-- asks for style the house rules don't hold, or work outside the change's
-  scope;
-- would change documented behaviour, or the public Python API beyond what
-  the change set out to do. That is a change to the change, not a review fix:
-  decline it and name it in the closing comment for the maintainer.
+- asks for style the house rules don't hold, or work outside the pull
+  request's scope;
+- would change documented behaviour, or the public Python API, beyond what the
+  change set out to do. That is a new decision, not a review fix: reply "Left
+  for the maintainer: <why>" and name it in the closing comment.
 
-## 4. Push the fixes
+Threads and comments here are public. Never describe a security hole that
+already exists in `main` in one: tell the maintainer privately, through the
+route in `SECURITY.md`.
+
+## 4. Commit the fixes
 
 Run the gate as for any commit:
 
@@ -100,12 +115,14 @@ uv run mypy src/
 uv run pytest --cov --cov-fail-under=85
 ```
 
-plus `./scripts/generate.sh --check` when the fix touches the models. Then
-commit with a Conventional Commits message, staging files by name, and push.
-New commits only; no force push. Never hand-edit `CHANGELOG.md` or
-`src/tektii/_version.py` to satisfy a finding — release-please writes both.
+plus `./scripts/generate.sh --check` when the fix touches the models. When a
+finding is one case of a wider mistake, fix every case. Then commit with a
+Conventional Commits message, staging files by name. Never hand-edit
+`CHANGELOG.md` or `src/tektii/_version.py` to satisfy a finding: release-please
+writes both. Do not push yet: a push starts the next round, which reads the
+threads as they are at that moment. New commits only; no force push.
 
-## 5. Answer and resolve every thread
+## 5. Answer and resolve every thread, then push
 
 Reply to the thread's first comment, then resolve it — one call per thread,
 never a shell loop over them, which the permission check refuses:
@@ -117,64 +134,65 @@ gh api repos/$REPO/pulls/$N/comments/<databaseId>/replies \
 gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}' -f id=<thread id>
 ```
 
-Findings in the review body have no thread: answer them together in one pull
-request comment.
+A summary has no thread: answer it in the closing comment.
 
-## 6. Round 2
+Then push, once, and go back to step 1: Claude reviews the fixes. With nothing to
+push, go on.
 
-Skip it when round 1 pushed nothing, or when its status line read 🟢 "Approval
-recommended": what that review left open was minor, so its fixes go unreviewed
-and the closing comment says one round. Otherwise re-request
-(`gh pr edit $N --add-reviewer @copilot`) and repeat steps 1–5 against the new
-head: fix what survives step 3, run the gate, push. Request no third review —
-round 2's fixes land unreviewed, and the closing comment lists them under
-Fixed like any other.
-
-"Left for the maintainer" is not a round-2 verdict. It is only for a finding
-step 3 says would change documented behaviour or the public API: reply "Left for
-the maintainer: <why>", resolve, and list it in the closing comment.
-
-## 7. Check it merges
+## 6. Check it merges
 
 Pull requests merge by squash, so a branch that is only behind `main` needs
-nothing more, and the pull request title becomes the commit on `main`: it must
-be a lowercase Conventional Commit, which the "Validate PR title" check
-enforces and release-please reads. A conflict does need work:
+nothing more. release-please reads the squash commit's subject: by default the
+pull request title, or, when the branch has a single commit, that commit's
+subject. Both must be lowercase Conventional Commits; the "Validate PR title"
+check reads only the title. A conflict does need work:
 
 ```bash
+N=<pr number>
 gh pr view $N --json mergeable,mergeStateStatus   # UNKNOWN means GitHub is still computing: ask again
 ```
 
 On `CONFLICTING`, rebase:
 
 ```bash
+git fetch origin main
 git rebase origin/main
 ```
 
 Resolve a conflict only where both sides' intent can hold. One that means
 choosing between two behaviours is a decision: `git rebase --abort`, stop and
-tell the maintainer which files conflict. Otherwise run the gate from step 4
-on the rebased branch and push with `git push --force-with-lease` — the only
-force push this skill makes.
+tell the maintainer which files conflict. Otherwise run the gate from step 4 on
+the rebased branch and push with `git push --force-with-lease`, the only force
+push this skill makes; if the session's permissions refuse it, stop and tell the
+maintainer. That push spends a round too, and Claude reviews the whole pull
+request again: go back to step 1.
 
 Wait for the checks to finish on the head (`gh pr checks $N --watch`). On a
-head just pushed it can return at once with "no checks reported" and a merge
-state of `UNKNOWN`, before the checks register: run it again, or ask
-`gh pr view $N --json mergeStateStatus` until it settles. A red check is yours
-to fix as in step 4.
+fresh head the watch can return at once — "no checks reported", or pending
+checks it did not wait for — because the checks have not registered yet. Do
+not read that as done: run it again, or poll
+`gh pr view $N --json mergeStateStatus` until it leaves `UNKNOWN` and
+`UNSTABLE` (checks still pending). `BLOCKED` means a rule on `main` is not met,
+such as an open thread or the title check. A red check is yours to fix as in
+step 4, except a `review` check that is red for one of the two expected reasons
+in step 1. That one stays red, and the state stays `UNSTABLE`: stop polling once
+every other check is green.
 
-## 8. Close
+## 7. Close
 
-Confirm no thread is unresolved (the step 2 query returns nothing), every
-body-only finding listed in step 2 appears under a heading below, and
-`gh pr view $N --json mergeStateStatus` reads `CLEAN`, then post one pull
+Confirm no thread is unresolved (the step 2 query returns nothing) and
+`gh pr view $N --json mergeStateStatus` reads `CLEAN` (or
+`UNSTABLE` only because of an expected red `review`), then post one pull
 request comment:
 
 ```
-Copilot review — <1|2> round(s)
+Claude review: <n> rounds, last reviewed <sha>, <low|medium|high> risk
 Fixed: <finding> (<sha>) …
 Declined: <finding> — <reason> …
 Left for the maintainer: <finding> — <why> …
 ```
 
-Omit an empty heading. Then stop.
+Name any commit Claude did not review, and why. Omit an empty heading; with no
+findings at all, say so in one line. If you think the risk tier is wrong, say
+which it should be and why. On high risk, name the files the maintainer should
+read in full. Then stop.

@@ -12,6 +12,10 @@ see SECURITY.md for the private reporting process.
 -
 -
 
+## Risk
+
+<!-- What is the worst that happens if this is wrong, and who notices? Name the tier from REVIEW.md. -->
+
 ## Test plan
 
 <!-- How did you verify this works? Include commands reviewers can run locally. -->
