@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1](https://github.com/Tektii/trading-gateway-sdk-python/compare/v2.0.0...v2.0.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **deps:** allow websockets 17 and refresh the lockfile ([#60](https://github.com/Tektii/trading-gateway-sdk-python/issues/60)) ([5765e40](https://github.com/Tektii/trading-gateway-sdk-python/commit/5765e4052202ece53070df0fd5dbf7b001c2457e))
+
 ## [2.0.0](https://github.com/Tektii/trading-gateway-sdk-python/compare/v1.9.1...v2.0.0) (2026-12-20)
 
 
