@@ -22,8 +22,11 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Sync dependencies
-        run: uv sync --frozen
+      # Audit the locked dependencies, not this package: --strict fails on a
+      # package PyPI does not have, which tektii itself is between a version
+      # bump landing on main and its release being published.
+      - name: Export locked dependencies
+        run: uv export --frozen --no-emit-project --output-file "$RUNNER_TEMP/requirements.txt"
 
       - name: Run pip-audit
-        run: uv run --with pip-audit pip-audit --strict
+        run: uvx pip-audit --strict --disable-pip --requirement "$RUNNER_TEMP/requirements.txt"
