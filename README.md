@@ -384,15 +384,21 @@ third-party log sinks.
 
 ### Retries
 
-Idempotent requests (`GET`, `DELETE`, `HEAD`) are retried automatically on:
+Reads and order cancellations (`GET`, `DELETE`, `HEAD`) are retried
+automatically on:
 
 - `httpx.TimeoutException`, `httpx.TransportError`, `httpx.NetworkError`
 - `502 Bad Gateway`, `503 Service Unavailable`, `504 Gateway Timeout`
 - `429 Too Many Requests` — honours the `Retry-After` header if present
 
 `POST` and `PATCH` are **never** retried automatically — retrying
-`submit_order` on a network blip could duplicate fills. Pass
-`max_retries=0` to the client constructor to disable all retries.
+`submit_order` on a network blip could duplicate fills. `close_position` and
+`close_all_positions` are never retried either, although they are `DELETE`
+requests: the first close may have reached the broker, and a second could
+close more than you asked for. If a close raises, re-read the position before
+trying again.
+
+Pass `max_retries=0` to the client constructor to disable all retries.
 
 ## Quantities and Prices
 

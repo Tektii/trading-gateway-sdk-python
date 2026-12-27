@@ -67,8 +67,9 @@ def _env_api_key() -> str | None:
 # OSS adoption tracking. Overridable via the ``headers`` kwarg.
 _DEFAULT_USER_AGENT = f"tektii-python/{__version__} httpx/{httpx.__version__}"
 
-# Retries only run for idempotent methods. POST is deliberately excluded to
-# avoid duplicate orders on transient network blips.
+# Retries only run for these methods. POST is deliberately excluded to avoid
+# duplicate orders on transient network blips. A DELETE that closes a position
+# places an order too, so the close methods opt out with ``retry=False``.
 _RETRYABLE_METHODS = frozenset({"GET", "DELETE", "HEAD"})
 _RETRYABLE_STATUSES = frozenset({502, 503, 504})
 _STATUS_TOO_MANY_REQUESTS = 429
@@ -129,8 +130,10 @@ class AsyncTradingGateway:
             an ``httpx.Timeout`` for granular connect/read/write/pool control.
         headers: Extra headers to merge with SDK defaults (User-Agent, auth).
             User-supplied headers win on collision.
-        max_retries: Retry idempotent requests (GET/DELETE) on transient
-            failures (httpx connect/read errors, 502/503/504). ``0`` disables.
+        max_retries: Retry reads and order cancellations (GET/DELETE) on
+            transient failures (httpx connect/read errors, 429, 502/503/504).
+            Submitting an order and closing positions are never retried.
+            ``0`` disables.
         allow_insecure: Explicit opt-in to sending the API key over plain
             ``http://`` to a non-local host. Defaults to ``False`` (hard-fail).
     """
@@ -197,14 +200,16 @@ class AsyncTradingGateway:
         *,
         params: dict[str, Any] | None = None,
         json: Any = None,
+        retry: bool = True,
     ) -> httpx.Response:
         """Dispatch a request with SDK-level retry + transport-error wrapping.
 
-        Retries only on idempotent methods (GET/DELETE/HEAD) and only for
-        transport failures or 502/503/504. POST is never retried — retrying
-        order submission could duplicate fills. 429 Retry-After is honoured.
+        Retries only GET/DELETE/HEAD, and only for transport failures, 429
+        (Retry-After is honoured) or 502/503/504. POST is never retried —
+        retrying order submission could duplicate fills. ``retry=False`` turns
+        retries off for a DELETE that is not safe to repeat.
         """
-        retries = self._max_retries if method.upper() in _RETRYABLE_METHODS else 0
+        retries = self._max_retries if retry and method.upper() in _RETRYABLE_METHODS else 0
         attempt = 0
         while True:
             try:
@@ -243,8 +248,12 @@ class AsyncTradingGateway:
         resp = await self._request("PATCH", path, json=json)
         return handle_response(resp)
 
-    async def _delete(self, path: str, *, json: Any = None, **params: Any) -> Any:
-        resp = await self._request("DELETE", path, params=build_params(**params) or None, json=json)
+    async def _delete(
+        self, path: str, *, json: Any = None, retry: bool = True, **params: Any
+    ) -> Any:
+        resp = await self._request(
+            "DELETE", path, params=build_params(**params) or None, json=json, retry=retry
+        )
         return handle_response(resp)
 
     @staticmethod
@@ -487,6 +496,10 @@ class AsyncTradingGateway:
     ) -> OrderHandle:
         """Close a position (partially or fully).
 
+        Never retried automatically: a request that failed with a timeout or a
+        5xx may still have reached the broker, and sending it again could close
+        more than you asked for. Re-read the position before trying again.
+
         Raises:
             UnsupportedOrderTypeError: If ``order_type`` is given and the
                 connected provider does not support it. Omitting it leaves
@@ -506,6 +519,7 @@ class AsyncTradingGateway:
         data = await self._delete(
             f"/v1/positions/{self._seg(position_id)}",
             json=body,
+            retry=False,
         )
         return OrderHandle.model_validate(data)
 
@@ -574,8 +588,12 @@ class AsyncTradingGateway:
         return ModifyPositionExitsResult.model_validate(data)
 
     async def close_all_positions(self, *, symbol: str | None = None) -> list[OrderHandle]:
-        """Close all positions, optionally filtered by symbol."""
-        data = await self._delete("/v1/positions", symbol=symbol)
+        """Close all positions, optionally filtered by symbol.
+
+        Never retried automatically, for the same reason as ``close_position``.
+        Re-read the open positions before trying again.
+        """
+        data = await self._delete("/v1/positions", retry=False, symbol=symbol)
         return [OrderHandle.model_validate(item) for item in data]
 
     # -----------------------------------------------------------------------
