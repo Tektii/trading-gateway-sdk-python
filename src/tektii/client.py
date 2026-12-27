@@ -76,7 +76,8 @@ class TradingGateway:
             then ``$TRADING_GATEWAY_API_KEY``.
         timeout: HTTP timeout as float or ``httpx.Timeout``.
         headers: Extra headers to merge with SDK defaults.
-        max_retries: Retry idempotent requests on transient failures.
+        max_retries: Retry reads and order cancellations on transient failures.
+            Submitting an order and closing positions are never retried.
         allow_insecure: Explicit opt-in to sending API key over plain HTTP.
     """
 
@@ -367,7 +368,14 @@ class TradingGateway:
         order_type: str | None = None,
         limit_price: str | Decimal | None = None,
     ) -> OrderHandle:
-        """Close a position (partially or fully)."""
+        """Close a position (partially or fully).
+
+        Never retried automatically: a request that failed with a timeout or a
+        5xx may still have reached the broker, and sending it again could close
+        more than you asked for. Re-read the position and your open orders
+        before trying again: a limit close can be resting unfilled while the
+        position still looks unchanged.
+        """
         return self._run(
             lambda gw: gw.close_position(
                 position_id,
@@ -398,7 +406,11 @@ class TradingGateway:
         )
 
     def close_all_positions(self, *, symbol: str | None = None) -> list[OrderHandle]:
-        """Close all positions, optionally filtered by symbol."""
+        """Close all positions, optionally filtered by symbol.
+
+        Never retried automatically, for the same reason as ``close_position``.
+        Re-read your positions and open orders before trying again.
+        """
         return self._run(lambda gw: gw.close_all_positions(symbol=symbol))
 
     # -----------------------------------------------------------------------

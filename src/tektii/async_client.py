@@ -498,7 +498,9 @@ class AsyncTradingGateway:
 
         Never retried automatically: a request that failed with a timeout or a
         5xx may still have reached the broker, and sending it again could close
-        more than you asked for. Re-read the position before trying again.
+        more than you asked for. Re-read the position and your open orders
+        before trying again: a limit close can be resting unfilled while the
+        position still looks unchanged.
 
         Raises:
             UnsupportedOrderTypeError: If ``order_type`` is given and the
@@ -591,7 +593,7 @@ class AsyncTradingGateway:
         """Close all positions, optionally filtered by symbol.
 
         Never retried automatically, for the same reason as ``close_position``.
-        Re-read the open positions before trying again.
+        Re-read your positions and open orders before trying again.
         """
         data = await self._delete("/v1/positions", retry=False, symbol=symbol)
         return [OrderHandle.model_validate(item) for item in data]
