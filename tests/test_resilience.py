@@ -32,7 +32,12 @@ from tektii.errors import (
 from tektii.models import UnknownEvent
 from tektii.stream import AsyncEventStream
 
-from .conftest import SAMPLE_ACCOUNT, mock_capabilities
+from .conftest import (
+    SAMPLE_ACCOUNT,
+    SAMPLE_ORDER,
+    SAMPLE_ORDER_HANDLE,
+    mock_capabilities,
+)
 
 # ---------------------------------------------------------------------------
 # Transport error wrapping — httpx errors become APIConnectionError
@@ -59,7 +64,7 @@ async def test_connect_error_wrapped_to_connection_error(
 
 
 # ---------------------------------------------------------------------------
-# Retry policy — idempotent only, never POST, honours 429 Retry-After
+# Retry policy — idempotent only, never POST or a close, honours 429 Retry-After
 # ---------------------------------------------------------------------------
 
 
@@ -102,6 +107,65 @@ async def test_post_order_never_retries(respx_mock: respx.MockRouter) -> None:
             await gw.submit_order("AAPL", "buy", "1")
     # POST must have been attempted exactly once.
     assert route.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ReadTimeout("response lost"),
+        httpx.Response(502, json={"code": "BAD_GATEWAY", "message": "x"}),
+        httpx.Response(
+            _STATUS_TOO_MANY_REQUESTS,
+            headers={"Retry-After": "0"},
+            json={"code": "RATE_LIMITED", "message": "x"},
+        ),
+    ],
+    ids=["timeout", "502", "429"],
+)
+@respx.mock(base_url="http://localhost:8080")
+async def test_close_position_never_retries(
+    respx_mock: respx.MockRouter, failure: httpx.Response | Exception
+) -> None:
+    """The first partial close may have executed; a second would close twice the size."""
+    route = respx_mock.delete("/v1/positions/pos_001")
+    route.side_effect = [failure, httpx.Response(200, json=SAMPLE_ORDER_HANDLE)]
+    async with AsyncTradingGateway(max_retries=5) as gw:
+        with pytest.raises((APIConnectionError, APIStatusError)):
+            await gw.close_position("pos_001", quantity="4")
+    assert route.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ReadTimeout("response lost"),
+        httpx.Response(502, json={"code": "BAD_GATEWAY", "message": "x"}),
+    ],
+    ids=["timeout", "502"],
+)
+@respx.mock(base_url="http://localhost:8080")
+async def test_close_all_positions_never_retries(
+    respx_mock: respx.MockRouter, failure: httpx.Response | Exception
+) -> None:
+    route = respx_mock.delete("/v1/positions")
+    route.side_effect = [failure, httpx.Response(200, json=[SAMPLE_ORDER_HANDLE])]
+    async with AsyncTradingGateway(max_retries=5) as gw:
+        with pytest.raises((APIConnectionError, APIStatusError)):
+            await gw.close_all_positions()
+    assert route.call_count == 1
+
+
+@respx.mock(base_url="http://localhost:8080")
+async def test_cancel_order_still_retries(respx_mock: respx.MockRouter) -> None:
+    """Cancelling twice is harmless, so DELETE keeps its retry outside the closes."""
+    route = respx_mock.delete("/v1/orders/ord_001")
+    route.side_effect = [
+        httpx.ReadTimeout("first"),
+        httpx.Response(200, json={"success": True, "order": SAMPLE_ORDER}),
+    ]
+    async with AsyncTradingGateway(max_retries=2) as gw:
+        await gw.cancel_order("ord_001")
+    assert route.call_count == 2
 
 
 @respx.mock(base_url="http://localhost:8080")
