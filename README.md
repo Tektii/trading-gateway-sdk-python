@@ -7,7 +7,7 @@
 
 Python SDK for the [Trading Gateway](https://github.com/Tektii/trading-gateway) — a unified REST + WebSocket trading proxy that connects your strategies to any broker.
 
-Write your strategy once, run it against Alpaca, Binance, Oanda, Saxo, or the Tektii backtesting engine — zero code changes.
+Write your strategy once, run it against Alpaca, Oanda, Saxo, or the Tektii backtesting engine — zero code changes.
 
 > **Status**: Beta
 
