@@ -79,8 +79,9 @@ class Position(BaseModel):
     """Position details.
 
     ``average_entry_price``, ``current_price`` and ``unrealized_pnl`` are ``None``
-    when the broker does not supply the value. ``None`` is not zero: check for it
-    before doing arithmetic.
+    when the gateway reports that the broker does not supply the value. ``None`` is
+    not zero: check for it before doing arithmetic. A gateway that does not send
+    null yet reports ``"0"`` for a missing value instead.
     """
 
     # Hand-written because the gateway's spec still marks those three as required
