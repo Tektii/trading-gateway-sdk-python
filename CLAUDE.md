@@ -62,7 +62,7 @@ REST API models are generated from the Trading Gateway's OpenAPI spec using `dat
 
 **Generated file**: `src/tektii/_generated/models.py` — DO NOT HAND-EDIT. Regenerate with `./scripts/generate.sh`.
 
-**Hand-written models**: WebSocket event types live in `src/tektii/models.py` because the WebSocket protocol isn't in the OpenAPI spec. These reference the generated models (e.g., `CandleEvent.bar: Bar`).
+**Hand-written models**: WebSocket event types live in `src/tektii/models.py` because the WebSocket protocol isn't in the OpenAPI spec. These reference the generated models (e.g., `CandleEvent.bar: Bar`). `Position` is there too, until the spec lets its entry price, current price and profit be null; a test in `test_models.py` keeps its other fields equal to the generated ones.
 
 ## WebSocket / Auto-ACK
 

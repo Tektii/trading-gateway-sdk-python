@@ -1,6 +1,7 @@
 """Public models for the Trading Gateway SDK.
 
-REST response models are generated from the OpenAPI spec (see _generated/models.py).
+REST response models are generated from the OpenAPI spec (see _generated/models.py),
+except ``Position``, which accepts null where the spec does not yet.
 WebSocket event models are hand-written here since they aren't in the OpenAPI spec.
 """
 
@@ -9,7 +10,15 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Discriminator,
+    Field,
+    Tag,
+    model_validator,
+)
 
 # ---------------------------------------------------------------------------
 # Re-exports from generated models (REST API types)
@@ -42,7 +51,6 @@ from tektii._generated.models import (
     OrderStatus,
     OrderType,
     OverallStatus,
-    Position,
     PositionEventType,
     PositionMode,
     PositionSide,
@@ -61,6 +69,41 @@ from tektii._generated.models import (
     TrailingType,
     WsErrorCode,
 )
+
+# ---------------------------------------------------------------------------
+# REST models that accept more than the current spec
+# ---------------------------------------------------------------------------
+
+
+class Position(BaseModel):
+    """Position details.
+
+    ``average_entry_price``, ``current_price`` and ``unrealized_pnl`` are ``None``
+    when the gateway reports that the broker does not supply the value. ``None`` is
+    not zero: check for it before doing arithmetic. A gateway that does not send
+    null yet reports ``"0"`` for a missing value instead.
+    """
+
+    # Hand-written because the gateway's spec still marks those three as required
+    # strings, and an SDK that accepts null has to be out before a gateway sends
+    # it. Once the spec allows null, re-export the generated Position instead.
+
+    average_entry_price: str | None = Field(None, description="Weighted average entry price")
+    current_price: str | None = Field(None, description="Current market price")
+    id: str = Field(..., description="Position ID (may be synthetic for stock brokers)")
+    leverage: str | None = Field(None, description="Leverage multiplier")
+    liquidation_price: str | None = Field(
+        None, description="Liquidation price (for leveraged positions)"
+    )
+    margin_mode: MarginMode | None = None
+    opened_at: AwareDatetime = Field(..., description="When the position was opened")
+    quantity: str = Field(..., description="Current position quantity")
+    realized_pnl: str = Field(..., description="Realized profit/loss (from partial closes)")
+    side: PositionSide = Field(..., description="Position direction (long or short)")
+    symbol: str = Field(..., description="Trading symbol")
+    unrealized_pnl: str | None = Field(None, description="Unrealized profit/loss")
+    updated_at: AwareDatetime = Field(..., description="When the position was last modified")
+
 
 # ---------------------------------------------------------------------------
 # WebSocket event models (hand-written — not in OpenAPI spec)

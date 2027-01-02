@@ -1,7 +1,9 @@
 """Tests for model parsing — round-trip with sample JSON from the gateway."""
 
+import pytest
 from pydantic import TypeAdapter
 
+from tektii._generated import models as generated
 from tektii.models import (
     Account,
     AccountEvent,
@@ -38,7 +40,10 @@ from .conftest import (
     SAMPLE_CIRCUIT_BREAKERS,
     SAMPLE_CONNECTION_STATUS,
     SAMPLE_HEALTH,
+    SAMPLE_POSITION,
 )
+
+UNPRICED_FIELDS = ("average_entry_price", "current_price", "unrealized_pnl")
 
 # ---------------------------------------------------------------------------
 # REST model parsing
@@ -132,6 +137,28 @@ def test_position_parse() -> None:
     assert position.id == "pos_001"
     assert position.side == "LONG"
     assert position.unrealized_pnl == "175.00"
+
+
+@pytest.mark.parametrize("field", UNPRICED_FIELDS)
+def test_position_accepts_a_value_the_broker_does_not_supply(field: str) -> None:
+    null = Position.model_validate({**SAMPLE_POSITION, field: None})
+    omitted = Position.model_validate({k: v for k, v in SAMPLE_POSITION.items() if k != field})
+
+    assert getattr(null, field) is None
+    assert getattr(omitted, field) is None
+
+
+def test_position_differs_from_the_spec_only_in_its_unpriced_fields() -> None:
+    """Position is hand-written, so the drift check in CI does not cover it.
+
+    If this fails because nothing differs any more, the gateway's spec allows null
+    too: delete the hand-written Position and re-export the generated one.
+    """
+    ours = {n: (f.annotation, f.is_required()) for n, f in Position.model_fields.items()}
+    spec = {n: (f.annotation, f.is_required()) for n, f in generated.Position.model_fields.items()}
+
+    assert ours.keys() == spec.keys()
+    assert {n for n in ours if ours[n] != spec[n]} == set(UNPRICED_FIELDS)
 
 
 def test_modify_position_exits_result_parse() -> None:
@@ -296,6 +323,18 @@ def test_position_event() -> None:
     event = event_adapter.validate_python(data)
     assert isinstance(event, PositionEvent)
     assert event.position.symbol == "AAPL"
+
+
+def test_position_event_without_a_price() -> None:
+    data = {
+        "type": "position",
+        "event": "POSITION_OPENED",
+        "timestamp": "2025-01-15T10:30:00Z",
+        "position": {**SAMPLE_POSITION, "current_price": None},
+    }
+    event = event_adapter.validate_python(data)
+    assert isinstance(event, PositionEvent)
+    assert event.position.current_price is None
 
 
 def test_trade_event() -> None:

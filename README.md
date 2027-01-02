@@ -415,6 +415,14 @@ gw.submit_order("BTC/USD", "buy", Decimal("0.001"), "limit", limit_price=Decimal
 
 Response model fields (`order.quantity`, `position.unrealized_pnl`, etc.) are strings, matching the gateway's wire format.
 
+A position's `average_entry_price`, `current_price` and `unrealized_pnl` are `None` when the gateway reports that the broker does not supply the value, for example when the account has no price access to the instrument. A gateway that does not send null yet reports `"0"` for a missing value instead, so do not trust a price of `"0"` either. Check for `None` before doing arithmetic; it does not mean zero:
+
+```python
+for position in gw.list_positions():
+    if position.current_price is not None:
+        print(position.symbol, Decimal(position.current_price))
+```
+
 Filter datetimes (`since`, `until`, `start`, `end`) **must be
 timezone-aware** — the SDK rejects naive datetimes with a `ValueError`
 rather than silently misinterpreting their offset:
